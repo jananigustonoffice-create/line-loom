@@ -380,7 +380,7 @@ public class ForecastController : AppController
     [RequirePermission(Permissions.OrdersEdit)]
     [ValidateAntiForgeryToken]
     [RequestSizeLimit(100_000_000), RequestFormLimits(MultipartBodyLengthLimit = 100_000_000, ValueCountLimit = 5000)]
-    public async Task<IActionResult> UploadRun(OrderBookRegion region, string token, string fileName, string[]? sheet, string[]? snapshot, string[]? selected)
+    public async Task<IActionResult> UploadRun(OrderBookRegion region, string token, string fileName, string[]? sheet, string[]? snapshot, string[]? selected, string[]? fcYear)
     {
         var vm = await BaseAsync(region, "upload");
         var path = PathOf(token);
@@ -390,7 +390,8 @@ public class ForecastController : AppController
         {
             if (selected == null || !selected.Contains(sheet![i])) continue;
             var d = i < (snapshot?.Length ?? 0) && DateOnly.TryParse(snapshot![i], CultureInfo.InvariantCulture, DateTimeStyles.None, out var dd) ? dd : DateOnly.FromDateTime(DateTime.Today);
-            chosen.Add(new(sheet[i], d));
+            int? y = i < (fcYear?.Length ?? 0) && int.TryParse(fcYear![i], out var yy) && yy is >= 2020 and <= 2060 ? yy : null;
+            chosen.Add(new(sheet[i], d, y));
         }
         if (chosen.Count == 0) { vm.Error = "Tick at least one sheet."; vm.Token = token; vm.FileName = fileName; vm.Sheets = await Task.Run(() => _svc.Scan(path, fileName)); return View("Upload", vm); }
         try { vm.Results = await Task.Run(() => _svc.ImportAsync(region, path, fileName, chosen)); }

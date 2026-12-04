@@ -42,7 +42,19 @@ else if (Model.Token != null)
                     <td><input type="hidden" name="sheet" value="@s.Name" /><input type="checkbox" class="form-check-input fc-pick" name="selected" value="@s.Name" checked="@(s.Importable && !exists)" disabled="@(!s.Importable)" aria-label="Import @s.Name" /></td>
                     <td class="fw-semibold">@s.Name.Trim()</td>
                     <td><input type="date" name="snapshot" class="form-control form-control-sm" style="width:150px" value="@s.Snapshot.ToString("yyyy-MM-dd")" @(s.Importable ? "" : "disabled") />@if (!s.Importable) { <input type="hidden" name="snapshot" value="@s.Snapshot.ToString("yyyy-MM-dd")" /> }</td>
-                    <td class="small">@(s.FirstMonth is { } f ? f.ToString("MMM yy", CultureInfo.InvariantCulture) + " – " + f.AddMonths(s.Months - 1).ToString("MMM yy", CultureInfo.InvariantCulture) : "")</td>
+                    <td class="small">
+                        @if (s.Annual && s.FirstMonth is { } a)
+                        {
+                            <select name="fcYear" class="form-select form-select-sm" style="width:190px" aria-label="Forecast year">
+                                @for (var y = a.Year - 2; y <= a.Year + 2; y++) { <option value="@y" selected="@(y == a.Year)">April @y – March @(y + 1)</option> }
+                            </select>
+                        }
+                        else
+                        {
+                            <input type="hidden" name="fcYear" value="" />
+                            @(s.FirstMonth is { } f ? f.ToString("MMM yy", CultureInfo.InvariantCulture) + " – " + f.AddMonths(s.Months - 1).ToString("MMM yy", CultureInfo.InvariantCulture) : "")
+                        }
+                    </td>
                     <td class="text-end">@(s.Importable ? s.Lines.ToString("N0") : "–")</td><td class="text-end">@(s.Importable ? s.Pcs.ToString("N0") : "–")</td>
                     <td class="small text-muted">@(s.Note ?? (exists ? "Already stored - ticking it replaces that forecast" : ""))</td>
                 </tr>
@@ -58,7 +70,7 @@ else
     <div class="card-lite mb-3" style="max-width:820px">
         <h6>Step 1 — upload the workbook</h6>
         <div class="alert alert-info py-2 small">This is for the <b>first load</b> of your old workbook. From now on, new buyer forecasts are entered in the system: <a href="@b/Models">Buyer forecast models</a> → <b>+ New forecast</b>, then type or paste the quantities.</div>
-        <div class="small text-muted mb-2">The first time, upload your <i>Forecast vs Actual</i> workbook: every dated buyer forecast sheet in it (for example <i>Supplier FC 260701</i>) can be loaded in one go. Later, upload the buyer's new forecast file — a single sheet with the model, quality, colour and the monthly ETD columns works the same way.</div>
+        <div class="small text-muted mb-2">The first time, upload your <i>Forecast vs Actual</i> workbook: every dated buyer forecast sheet in it (for example <i>Supplier FC 260701</i>) can be loaded in one go. Later, upload the buyer's new forecast file — a single sheet with the model, quality, colour and the monthly ETD columns works the same way. A yearly sheet with <b>PCS 12 month with buffer</b> is also read: you pick the year, each month gets the total ÷ 11.5 and April half of that.</div>
         <form method="post" action="@b/Upload" enctype="multipart/form-data" id="upForm">
             @Html.AntiForgeryToken()
             <div id="drop" class="up-drop">

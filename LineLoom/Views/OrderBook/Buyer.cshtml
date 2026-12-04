@@ -1,7 +1,7 @@
 @model LineLoom.Controllers.OrderBookBuyerVm
 @using LineLoom.Domain
 @{
-    ViewData["Title"] = "Buyer file — " + OrderBookRules.Title(Model.Region);
+    ViewData["Title"] = "MIE Buyer .XL upload — " + OrderBookRules.Title(Model.Region);
     var b = "/OrderBook/" + OrderBookRules.Slug(Model.Region);
 }
 <partial name="_BookNav" model="@((Model.Region, "buyer"))" />

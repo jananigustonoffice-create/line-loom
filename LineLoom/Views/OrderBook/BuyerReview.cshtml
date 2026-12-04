@@ -2,7 +2,7 @@
 @using LineLoom.Domain
 @using LineLoom.Services
 @{
-    ViewData["Title"] = "Match buyer file — " + OrderBookRules.Title(Model.Region);
+    ViewData["Title"] = "Match MIE Buyer .XL — " + OrderBookRules.Title(Model.Region);
     var b = "/OrderBook/" + OrderBookRules.Slug(Model.Region);
     var f = Model.File!;
     string Tab(string key) => $"{b}/Buyer/Review?token={Model.Token}&fileName={Uri.EscapeDataString(f.FileName)}&show={key}";

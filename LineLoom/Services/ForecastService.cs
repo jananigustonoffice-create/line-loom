@@ -6,8 +6,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LineLoom.Services;
 
-public record ForecastSheetInfo(string Name, bool Importable, string Kind, int HeaderRow, int Lines, DateOnly? FirstMonth, DateOnly Snapshot, long Pcs, string? Note, int Months = 12);
-public record ForecastSheetChoice(string Name, DateOnly Snapshot);
+public record ForecastSheetInfo(string Name, bool Importable, string Kind, int HeaderRow, int Lines, DateOnly? FirstMonth, DateOnly Snapshot, long Pcs, string? Note, int Months = 12, bool Annual = false);
+public record ForecastSheetChoice(string Name, DateOnly Snapshot, int? Year = null);
 public record ForecastImportResult(string Sheet, DateOnly Snapshot, int Lines, long Pcs, bool Replaced);
 
 public record ModelFacts(decimal? Smv, int? Category);
@@ -101,10 +101,73 @@ public class ForecastService
     private static DateOnly? TryDate(int y, int mo, int d) => mo is >= 1 and <= 12 && d is >= 1 and <= 31 && y is >= 2015 and <= 2060 && d <= DateTime.DaysInMonth(y, mo) ? new DateOnly(y, mo, d) : null;
 
     // ------------------------------------------------------------------ read the buyer workbook
-    private sealed record Parsed(int HeaderRow, DateOnly FirstMonth, List<ForecastLine> Lines, int Count);
+    private sealed record Parsed(int HeaderRow, DateOnly FirstMonth, List<ForecastLine> Lines, int Count, bool Annual = false);
 
-    private static Parsed? Parse(XlsxGrid g)
+    /// <summary>Capacity months in a yearly forecast: April counts as half, the other eleven as one.</summary>
+    private const decimal AnnualMonths = 11.5m;
+
+    /// <summary>
+    /// A yearly total spread over April – March: every month gets total / 11.5, April half of that.
+    /// Rounded on the running total, so the twelve months always add up to the yearly figure.
+    /// </summary>
+    public static int[] SplitYear(decimal total, DateOnly first)
     {
+        var months = new int[ForecastUpload.MaxMonths];
+        decimal weight = 0, done = 0;
+        for (var i = 0; i < 12; i++)
+        {
+            weight += first.AddMonths(i).Month == 4 ? 0.5m : 1m;
+            var upTo = Math.Round(total * weight / AnnualMonths, 0, MidpointRounding.AwayFromZero);
+            months[i] = (int)(upTo - done);
+            done = upTo;
+        }
+        return months;
+    }
+
+    /// <summary>The yearly layout: one row per model / quality / colour with "PCS 12 month with buffer" instead of monthly quantities to use.</summary>
+    private static Parsed? ParseAnnual(XlsxGrid g, int? year)
+    {
+        for (var hr = 1; hr <= Math.Min(g.LastRow, 15); hr++)
+        {
+            var heads = new Dictionary<string, int>();
+            DateOnly? sheetMonth = null;
+            for (var k = 1; k <= g.LastColumn; k++)
+            {
+                if (SerialMonth(g[hr, k]) is { } mo) { sheetMonth ??= mo; continue; }
+                var n = Norm(g[hr, k] as string); if (n.Length > 0 && !heads.ContainsKey(n)) heads[n] = k;
+            }
+            if (!heads.TryGetValue("pcs12monthwithbuffer", out var cTotal)) continue;
+            if (!heads.TryGetValue("m", out var cM) && !heads.TryGetValue("model", out cM)) continue;
+            int cMqc = heads.GetValueOrDefault("mqc"), cSwm = heads.GetValueOrDefault("swm"), cType = heads.GetValueOrDefault("type");
+            var first = new DateOnly(year ?? sheetMonth?.Year ?? DateTime.Today.Year + 1, 4, 1);
+            var lines = new List<ForecastLine>();
+            for (var r = hr + 1; r <= g.LastRow; r++)
+            {
+                var total = (decimal)(Num(g[r, cTotal]) ?? 0);
+                if (total <= 0) continue;
+                var model = Text(g[r, cM]);
+                var mqc = cMqc > 0 ? Text(g[r, cMqc]) : null;
+                string? q = null, c = null;
+                if (model is null or "0")
+                {
+                    // new styles have no model number yet: MQC says what they are (NEWS), Type tells them apart
+                    if (mqc is null) continue;
+                    model = mqc; q = cType > 0 ? Text(g[r, cType]) : null;
+                }
+                else if (mqc != null && mqc.StartsWith(model) && mqc.Length > model.Length + 4) { q = mqc[model.Length..^4]; c = mqc[^4..]; }
+                var smv = cSwm > 0 ? Num(g[r, cSwm]) : null;
+                var line = new ForecastLine { Model = model, Quality = q, Colour = c, FileSmv = smv is > 0 ? (decimal)Math.Round(smv.Value, 2) : null };
+                line.SetMonths(SplitYear(total, first));
+                if (line.Pcs > 0) lines.Add(line);
+            }
+            if (lines.Count > 0) return new Parsed(hr, first, lines, 12, true);
+        }
+        return null;
+    }
+
+    private static Parsed? Parse(XlsxGrid g, int? year = null)
+    {
+        if (ParseAnnual(g, year) is { } annual) return annual;
         for (var hr = 1; hr <= Math.Min(g.LastRow, 8); hr++)
         {
             var heads = new Dictionary<string, int>();
@@ -174,10 +237,11 @@ public class ForecastService
                 for (var k = 1; k <= Math.Min(g.LastColumn, 12); k++) if (g[r, k] is string t && Regex.IsMatch(t, @"swm|sewing\s*min", RegexOptions.IgnoreCase) && !Regex.IsMatch(t, @"\*")) { minutes = true; break; }
             var p = minutes ? null : Parse(g);
             if (p != null && p.Lines.Count > 0 && p.Lines.Sum(l => (long)l.Pcs) / p.Lines.Count > 15000) { p = null; minutes = true; }
-            var snap = DateFromName(name) ?? fileDate ?? (p != null ? p.FirstMonth.AddMonths(-4) : DateOnly.FromDateTime(DateTime.Today));
+            var snap = DateFromName(name) ?? fileDate ?? (p is { Annual: true } ? DateOnly.FromDateTime(DateTime.Today) : p != null ? p.FirstMonth.AddMonths(-4) : DateOnly.FromDateTime(DateTime.Today));
             if (minutes) list.Add(new(name, false, "Sewing minutes", 0, 0, null, snap, 0, "Minutes sheet - the system works out minutes from pcs × SMV"));
             else if (p is null) list.Add(new(name, false, "Not a forecast", 0, 0, null, snap, 0, "No model + monthly ETD columns found"));
-            else list.Add(new(name, true, "Pcs by ETD month", p.HeaderRow, p.Lines.Count, p.FirstMonth, snap, p.Lines.Sum(l => (long)l.Pcs), null, p.Count));
+            else list.Add(new(name, true, p.Annual ? "Yearly pcs" : "Pcs by ETD month", p.HeaderRow, p.Lines.Count, p.FirstMonth, snap, p.Lines.Sum(l => (long)l.Pcs),
+                p.Annual ? "Yearly \"PCS 12 month with buffer\" ÷ 11.5 per month, April half" : null, p.Count, p.Annual));
         }
         return list.OrderByDescending(s => s.Importable).ThenByDescending(s => s.Snapshot).ToList();
     }
@@ -190,7 +254,7 @@ public class ForecastService
         foreach (var ch in choices.OrderBy(c => c.Snapshot))
         {
             var g = grids.FirstOrDefault(x => x.Name == ch.Name);
-            var p = g is null ? null : Parse(g);
+            var p = g is null ? null : Parse(g, ch.Year);
             if (p is null) continue;
             var old = await _db.ForecastUploads.Where(u => u.Region == region && u.SnapshotDate == ch.Snapshot).ToListAsync();
             if (old.Count > 0) _db.ForecastUploads.RemoveRange(old);
