@@ -1,0 +1,66 @@
+@using LineLoom.Domain
+@model LineLoom.Controllers.OrderStepsVm
+@{
+    var o = Model.Order; var rows = Model.Rows; var today = Model.Today;
+    var done = rows.Count(r => r.Step.Status == StepStatus.Done);
+    var late = rows.Count(r => r.Step.Status != StepStatus.Done && r.Step.TargetDate < today);
+    var crit = rows.Where(r => r.Step.TemplateStep?.Critical == true).ToList();
+    string D(DateOnly? d) => d?.ToString("dd-MM-yyyy") ?? "--";
+}
+<div class="d-flex flex-column gap-2" data-order-steps>
+    <div class="d-flex flex-wrap align-items-center gap-3">
+        <span>Order Id - <b>@o.OrderKey</b></span>
+        <span>Order Qty - <b>@Model.Qty.ToString("N0")</b></span>
+        <span>Delivery - <b>@D(Model.Delivery)</b></span>
+        <span class="pill pill-ok">@done / @rows.Count done</span>
+        @if (late > 0) { <span class="pill pill-bad">@late late</span> }
+        <span class="pill pill-grey">Critical: @crit.Count(r => r.Step.Status == StepStatus.Done) / @crit.Count</span>
+        <span class="flex-grow-1"></span>
+        <a class="small" href="/Tna/Updates?order=@Uri.EscapeDataString(o.OrderKey)">Open in TnA Updates →</a>
+    </div>
+    <div class="tna-progress"><div style="width:@(rows.Count == 0 ? 0 : done * 100 / rows.Count)%"></div></div>
+    <div class="table-wrap" style="max-height:60vh"><table class="table table-sm align-middle mb-0 no-stack">
+        <thead><tr><th>#</th><th>Steps</th><th>Stage</th><th>Responsible people</th><th>Target date</th><th>Expected date</th><th>Date from plan</th><th>Completed at</th><th>Delay by</th><th>Delay reason</th><th>Progress</th><th>Additional details</th><th></th></tr></thead>
+        <tbody>
+        @foreach (var (s, preDone, canAct) in rows)
+        {
+            var d = Math.Max(0, TnaRules.DelayDays(s.TargetDate, s.CompletedDate, today)); var band = TnaRules.DelayBand(d, Model.Slight);
+            var critical = s.TemplateStep?.Critical == true;
+            var cat = TnaRules.Category(s.Status, s.TargetDate, s.CompletedDate, critical, today); var c = TnaRules.Categories.First(x => x.Key == cat);
+            var name = s.TemplateStep?.LibraryStep?.Name;
+            <tr class="@(s.Id == Model.Highlight ? "tna-hl" : "")" data-step="@s.Id">
+                <td>@s.Seq</td>
+                <td style="min-width:220px"><span class="d-inline-flex align-items-center gap-2" title="@c.Label"><span class="tna-mark @(c.Crit ? "crit" : "")" style="background:@c.Color"></span>@name @if (critical) { <span class="text-danger" title="Critical">★</span> }</span></td>
+                <td class="small" style="min-width:110px">@(s.TemplateStep?.LibraryStep is { } ls ? TnaRules.StageLabel(ls.Stage) : "")</td>
+                <td class="small" style="min-width:150px"><div class="text-muted">@s.ResponsibleTeam?.Name</div>@foreach (var p in s.People) { <div>@p.User?.Name</div> }</td>
+                <td>@D(s.TargetDate)</td><td>@D(s.ExpectedDate)</td><td>@D(s.DateFromPlan)</td><td>@D(s.CompletedDate)</td>
+                <td>@if (d > 0) { <span class="pill @(band == "Major" ? "pill-bad" : "pill-warn")">@d @(d == 1 ? "day" : "days")</span> } else { <text>--</text> }</td>
+                <td class="small">@(s.DelayReason ?? "--")</td>
+                <td><span class="pill @(s.Status == StepStatus.Done ? "pill-ok" : s.Status == StepStatus.InProgress ? "pill-info" : "pill-grey")">@LineLoom.Controllers.TnaController.StatusLabel(s.Status)</span></td>
+                <td class="small">@(s.AdditionalDetails ?? "--")</td>
+                <td class="text-nowrap">
+                    @if (canAct)
+                    {
+                        <div class="d-flex gap-1">
+                            @if (s.Status == StepStatus.NotStarted)
+                            {
+                                <form method="post" action="/Tna/Start">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@s.Id" /><input type="hidden" name="returnUrl" value="@Model.ReturnUrl" /><button class="btn btn-sm btn-outline-secondary" title="Mark as in progress">Start</button></form>
+                            }
+                            @if (s.Status != StepStatus.Done)
+                            {
+                                <form method="post" action="/Tna/Complete">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@s.Id" /><input type="hidden" name="returnUrl" value="@Model.ReturnUrl" /><button class="btn btn-sm btn-primary" @(preDone ? "title=\"Mark as complete\"" : "disabled title=\"Complete the pre-requisite step first\"")>Complete</button></form>
+                            }
+                            else
+                            {
+                                <form method="post" action="/Tna/Reopen" data-confirm="Re-open '@name'? Its completed date will be cleared.">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@s.Id" /><input type="hidden" name="returnUrl" value="@Model.ReturnUrl" /><button class="btn btn-sm btn-outline-secondary" title="Re-open">Re-open</button></form>
+                            }
+                            <button type="button" class="btn btn-sm btn-link" title="Edit expected date / reason" aria-label="Edit expected date / reason" data-edit-step="@s.Id">✎</button>
+                        </div>
+                    }
+                </td>
+            </tr>
+            <tr class="d-none" data-edit-row="@s.Id"><td colspan="13" class="bg-light" data-edit-body></td></tr>
+        }
+        @if (rows.Count == 0) { <tr><td colspan="13" class="empty">No TnA steps for this order.</td></tr> }
+        </tbody></table></div>
+</div>

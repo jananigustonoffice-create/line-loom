@@ -1,0 +1,138 @@
+@{ ViewData["Title"] = "High Level Board"; }
+<div class="d-flex flex-wrap gap-2 align-items-center justify-content-between no-print mb-2">
+    <div class="small" id="hStatus">Loading…</div>
+    <div class="d-flex flex-wrap gap-1 align-items-center position-relative">
+        <button class="btn btn-sm btn-outline-secondary" id="hRefresh">↻ Refresh</button>
+        <button class="btn btn-sm btn-outline-secondary" onclick="window.print()">⎙ Print</button>
+        <button class="btn btn-sm btn-outline-secondary" id="hFilter">⛛ Filter</button>
+        <button class="btn btn-sm btn-link d-none" id="hClear">Clear</button>
+        <button class="btn btn-sm btn-outline-secondary" id="hExpand">Expand all</button>
+        <span class="small text-muted ms-1">Timeline View</span>
+        <select class="form-select form-select-sm" id="hView" aria-label="Timeline view" style="width:110px"><option>Weekly</option><option>Monthly</option></select>
+        <button class="btn btn-sm btn-outline-secondary" id="hLegendBtn" aria-label="Legend">ⓘ</button>
+        <div class="bd-pop d-none" id="hLegend" style="width:290px"></div>
+    </div>
+</div>
+<div class="table-wrap"><table class="table table-sm align-middle mb-0 no-stack" id="hTable"></table></div>
+<div class="small text-muted mt-2 d-flex gap-3 flex-wrap align-items-center" id="hLegendLine"></div>
+
+<div class="modal fade" id="capModal" tabindex="-1"><div class="modal-dialog modal-xl" style="max-width:1150px"><div class="modal-content">
+    <div class="modal-header"><h6 class="modal-title" id="capTitle">Factory Capacity</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body d-flex flex-column gap-2">
+        <div class="d-flex flex-wrap justify-content-between gap-2 align-items-center">
+            <div class="d-flex gap-1 align-items-center flex-wrap">
+                <input type="date" class="form-control form-control-sm" id="capDate" aria-label="Week" style="width:150px" />
+                <button class="btn btn-sm btn-outline-secondary" id="capPrev" aria-label="Previous week">‹</button><button class="btn btn-sm btn-outline-secondary" id="capNext" aria-label="Next week">›</button>
+                <span class="pill pill-grey" id="capRange"></span><b id="capLbl"></b>
+            </div>
+            <div class="btn-group btn-group-sm"><button class="btn btn-primary" data-cv="Weekly">Weekly</button><button class="btn btn-outline-secondary" data-cv="Daily">Daily</button></div>
+        </div>
+        <div class="card-lite d-flex flex-wrap gap-4 m-0" id="capTotals"></div>
+        <div id="capBody"></div>
+    </div>
+</div></div></div>
+@section Scripts {
+<script src="~/js/filtermodal.js" asp-append-version="true"></script>
+<script>
+(() => {
+    const esc = LLFilter.esc, $ = id => document.getElementById(id);
+    const iso = d => d.toISOString().slice(0, 10);
+    const add = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
+    const addM = (s, n) => { const d = new Date(s.slice(0, 7) + '-01T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return iso(d); };
+    const fmt = s => s ? s.slice(8, 10) + '-' + s.slice(5, 7) + '-' + s.slice(0, 4) : '--';
+    const HL = { under: ['Under loaded', '#a1a1aa', '#18181b'], uniform: ['Uniformly loaded', '#16a34a', '#fff'], over: ['Overloaded', '#f59e0b', '#18181b'], high: ['Highly overloaded', '#ef4444', '#fff'],
+        none: ['No capacity', 'repeating-linear-gradient(135deg,#f4f4f5 0,#f4f4f5 6px,#fff 6px,#fff 12px)', '#71717a'] };
+    const EMPTY = { cluster: [], fac: [] };
+    const st = { view: 'Weekly', from: null, F: { ...EMPTY }, open: new Set(), d: null };
+    async function load() {
+        const q = new URLSearchParams({ view: st.view }); if (st.from) q.set('from', st.from);
+        if (st.F.cluster.length) q.set('clusterIds', st.F.cluster.join(',')); if (st.F.fac.length) q.set('factoryIds', st.F.fac.join(','));
+        const r = await fetch('/api/v1/boards/high-level?' + q); if (!r.ok) { $('hStatus').textContent = 'Could not load the board.'; return; }
+        st.d = await r.json(); st.from = st.d.from.slice(0, 10); render();
+    }
+    const box = (c, col, lbl, fid, lineIds) => {
+        const [label, bg, fg] = HL[c.status];
+        return `<button class="hlb" style="background:${bg};color:${fg}" data-cap="${fid}" data-lines="${(lineIds || []).join(',')}" data-from="${col.from.slice(0, 10)}" data-lbl="${esc(lbl)}" aria-label="${esc(lbl)} ${esc(col.label)} ${label}"
+            title="${esc(lbl)} · ${esc(col.label)}\n${label}\nCapacity ${(c.capacity / 60).toFixed(0)} h (default manpower & efficiency)\nLoaded ${(c.load / 60).toFixed(0)} h\nClick for factory capacity details">${(c.capacity / 60).toFixed(0)} / ${(c.load / 60).toFixed(0)} h<div class="u">${(+c.utilisation).toFixed(1)} %</div></button>`;
+    };
+    function render() {
+        const d = st.d, T = d.today.slice(0, 10), t = x => x ? new Date(/Z|[+-]\d\d:\d\d$/.test(x) ? x : x + 'Z').toLocaleString() : '--';
+        $('hStatus').innerHTML = `Status: <b style="color:${d.needsRefresh ? 'var(--warn, #b45309)' : 'var(--ok, #047857)'}">${d.needsRefresh ? 'Needs refresh' : 'Up to date'}</b><span class="text-muted"> · Last refresh ${t(d.lastRefresh)}</span>`;
+        $('hRefresh').className = `btn btn-sm ${d.needsRefresh ? 'btn-primary' : 'btn-outline-secondary'}`;
+        const nF = (st.F.cluster.length ? 1 : 0) + (st.F.fac.length ? 1 : 0);
+        $('hFilter').textContent = `⛛ Filter${nF ? ` (${nF})` : ''}`; $('hFilter').className = `btn btn-sm ${nF ? 'btn-primary' : 'btn-outline-secondary'}`; $('hClear').classList.toggle('d-none', !nF);
+        $('hExpand').textContent = st.open.size ? 'Collapse all' : 'Expand all';
+        const cols = d.columns;
+        let h = `<thead><tr><th style="width:230px"><div class="d-flex gap-1 no-print"><button class="btn btn-sm btn-outline-secondary" data-nav="-1" aria-label="Earlier">‹</button><button class="btn btn-sm btn-primary" data-nav="0">TODAY</button><button class="btn btn-sm btn-outline-secondary" data-nav="1" aria-label="Later">›</button></div></th>`
+            + cols.map(c => { const f = c.from.slice(0, 10), now = f <= T && add(f, c.days - 1) >= T; return `<th class="${now ? 'hl-now' : ''}">${esc(c.label)}<div class="small text-muted fw-normal text-none">${esc(c.sub)}</div></th>`; }).join('') + '</tr></thead><tbody>';
+        for (const f of d.factories) {
+            h += `<tr><td><b>${esc(f.name)}</b><div class="small text-muted">${esc(f.cluster || '')}${f.cluster ? ' · ' : ''}${f.lineCount} lines</div>
+                <div class="d-flex gap-2"><button class="btn btn-link btn-sm p-0" data-tog="${f.id}">${st.open.has(f.id) ? 'Collapse ▲' : 'Expand ▼'}</button><a class="small" href="/Board?factory=${f.id}">Line board →</a></div></td>`
+                + f.cells.map((c, i) => `<td>${box(c, cols[i], f.name, f.id)}</td>`).join('') + '</tr>';
+            if (!st.open.has(f.id)) continue;
+            for (const fl of f.floors) {
+                const k = f.id + '|' + fl.name;
+                h += `<tr><td style="padding-left:22px"><div>${esc(fl.name)}</div><button class="btn btn-link btn-sm p-0" data-tog="${esc(k)}">${st.open.has(k) ? 'Collapse ▲' : `Expand ▼ (${fl.lines.length} lines)`}</button></td>`
+                    + fl.cells.map((c, i) => `<td>${box(c, cols[i], `${f.name} · ${fl.name}`, f.id, fl.lineIds)}</td>`).join('') + '</tr>';
+                if (st.open.has(k)) for (const l of fl.lines)
+                    h += `<tr><td style="padding-left:44px"><a href="/Board?factory=${f.id}">${esc(l.name)}</a></td>` + l.cells.map((c, i) => `<td>${box(c, cols[i], `${f.name} · ${l.name}`, f.id, [l.id])}</td>`).join('') + '</tr>';
+            }
+        }
+        if (!d.factories.length) h += `<tr><td colspan="${cols.length + 1}" class="empty">No factories match the filter.</td></tr>`;
+        $('hTable').innerHTML = h + '</tbody>';
+        const lg = Object.values(HL).map(([l, bg]) => `<span class="d-inline-flex gap-2 align-items-center"><span style="width:14px;height:12px;border-radius:3px;background:${bg};border:1px solid #d4d4d8;display:inline-block"></span>${l}</span>`).join('');
+        $('hLegendLine').innerHTML = lg + '<span>Click a block to see which orders load it.</span>';
+        $('hLegend').innerHTML = lg.replaceAll('d-inline-flex', 'd-flex small') + `<div class="small text-muted">Each block: capacity hours at default manpower &amp; efficiency / loaded hours, and utilisation %. Uniformly loaded ≥ 75%. Overloaded by up to ${+d.overloadHours} h = Overloaded; more = Highly overloaded (Config Setup › Benchmarks).</div>`;
+    }
+    $('hTable').addEventListener('click', e => {
+        const n = e.target.closest('[data-nav]'), tg = e.target.closest('[data-tog]'), c = e.target.closest('[data-cap]');
+        if (n) { const k = +n.dataset.nav; st.from = k === 0 ? null : st.view === 'Weekly' ? add(st.from, 28 * k) : addM(st.from, 3 * k); load(); }
+        if (tg) { st.open.has(tg.dataset.tog) ? st.open.delete(tg.dataset.tog) : st.open.add(tg.dataset.tog); render(); }
+        if (c) cap.open(c.dataset.cap, c.dataset.lines, c.dataset.from, c.dataset.lbl);
+    });
+    $('hView').onchange = e => { st.view = e.target.value; st.from = null; load(); };
+    $('hRefresh').onclick = async () => { await fetch('/api/v1/boards/high-level/refresh', { method: 'POST', headers: { RequestVerificationToken: document.querySelector('meta[name=rvt]').content } }); load(); };
+    $('hExpand').onclick = () => { if (st.open.size) st.open.clear(); else st.d.factories.forEach(f => { st.open.add(f.id); f.floors.forEach(fl => st.open.add(f.id + '|' + fl.name)); }); render(); };
+    $('hFilter').onclick = () => LLFilter.open({ value: st.F, empty: EMPTY, onApply: v => { st.F = v; load(); }, defs: [
+        { k: 'cluster', label: 'Cluster', type: 'multi', options: st.d.clusters.map(c => ({ value: c.id, label: c.name })) },
+        { k: 'fac', label: 'Factory', type: 'multi', options: st.d.allFactories.map(f => ({ value: f.id, label: f.name })) }] });
+    $('hClear').onclick = () => { st.F = { ...EMPTY }; load(); };
+    $('hLegendBtn').onclick = e => { e.stopPropagation(); $('hLegend').classList.toggle('d-none'); };
+    document.addEventListener('click', e => { if (!e.target.closest('#hLegend')) $('hLegend').classList.add('d-none'); });
+
+    // factory capacity details (weekly orders / daily line grid)
+    const cap = (() => {
+        const m = new bootstrap.Modal($('capModal')); let c = null, view = 'Weekly';
+        const monday = s => { const d = new Date(s + 'T00:00:00Z'); return add(s, -((d.getUTCDay() + 6) % 7)); };
+        const toLine = (fid, from, strip) => location.href = `/Board?factory=${fid}&date=${add(from, -3)}${strip ? `&strip=${strip}` : ''}`;
+        async function show() {
+            $('capTitle').textContent = `Factory Capacity - ${view} View`; $('capDate').value = c.from; $('capLbl').textContent = c.lbl;
+            document.querySelectorAll('[data-cv]').forEach(b => b.className = `btn ${b.dataset.cv === view ? 'btn-primary' : 'btn-outline-secondary'}`);
+            const r = await fetch(`/api/v1/boards/high-level/capacity?factoryId=${c.fid}&from=${c.from}${c.lines ? `&lineIds=${c.lines}` : ''}`);
+            if (!r.ok) { $('capBody').innerHTML = '<div class="text-danger small">Could not load the capacity.</div>'; return; }
+            const g = await r.json(), h = x => (x / 60).toFixed(1);
+            $('capRange').textContent = `${fmt(g.from)} – ${fmt(g.to)}`;
+            $('capTotals').innerHTML = `<b>TOTAL</b><span>Default capacity: <b>${h(g.capacity)} h</b></span><span>Planned capacity: <b>${h(g.load)} h</b></span><span>Utilisation: <b>${(+g.utilisation).toFixed(2)} %</b></span><span>Orders: <b>${g.orders.length}</b></span>`;
+            if (view === 'Weekly') {
+                $('capBody').innerHTML = g.orders.length ? `<div class="table-wrap" style="max-height:55vh"><table class="table table-sm align-middle mb-0 no-stack"><thead><tr>${['OTL Order Id', 'Buyer', 'Style', 'PO', 'Product type', 'SMV', 'Color', 'Order qty'].map(x => `<th>${x}</th>`).join('')}
+                    <th>Allocated SAH<div class="small text-muted">${h(g.load)} / ${h(g.capacity)}</div></th><th>Capacity utilized %<div class="small text-muted">${(+g.utilisation).toFixed(2)} %</div></th><th>Load (pcs)</th><th></th></tr></thead><tbody>`
+                    + g.orders.map(o => `<tr><td><a href="/Orders/Details/${o.id}">${esc(o.orderKey)}</a></td><td>${esc(o.buyer)}</td><td>${esc(o.style)}</td><td>${esc(o.po)}</td><td>${esc(o.productType)}</td><td>${+o.smv}</td><td>${esc(o.color)}</td><td>${o.orderQty.toLocaleString()}</td>
+                        <td>${(+o.sah).toFixed(2)}</td><td>${(+o.pct).toFixed(2)}</td><td>${o.qty.toLocaleString()}</td><td><button class="btn btn-sm btn-outline-secondary" data-board="${o.stripId}" title="Open on the Line Level Board">↗ Board</button></td></tr>`).join('') + '</tbody></table></div>'
+                    : '<div class="empty">Nothing is planned in this week.</div>';
+            } else {
+                $('capBody').innerHTML = `<div class="table-wrap" style="max-height:55vh"><table class="table table-sm mb-0 no-stack"><thead><tr><th></th>${g.days.map(d => `<th class="text-center">${new Date(d + 'T00:00:00Z').toLocaleString('en', { weekday: 'short', timeZone: 'UTC' })} ${fmt(d).slice(0, 5)}</th>`).join('')}</tr>
+                    <tr><th>Line no.</th>${g.days.map((d, i) => { const cp = g.lines.reduce((s, l) => s + l.days[i].cap, 0), ld = g.lines.reduce((s, l) => s + l.days[i].load, 0); return `<th class="text-center">Total capacity<div>${(ld / 60).toFixed(0)} / ${(cp / 60).toFixed(0)} h</div></th>`; }).join('')}</tr></thead><tbody>`
+                    + g.lines.map(l => `<tr><td><button class="btn btn-link btn-sm p-0" data-board=""><u>${esc(l.name)}</u></button><div class="small text-muted">${esc(l.floor)}</div></td>${l.days.map(x => { const [, bg, fg] = HL[x.status];
+                        return `<td style="background:${bg};color:${fg};min-width:150px;vertical-align:top;font-size:11px" title="${esc(l.name)} · ${fmt(x.date)}\n${(x.load / 60).toFixed(1)} / ${(x.cap / 60).toFixed(1)} h">${x.items.length ? x.items.map(i => `<div><button class="btn btn-link btn-sm p-0" style="color:inherit;font-size:11px" data-board="${i.stripId}">${esc(i.orderKey)} (${i.qty})</button></div>`).join('') : '--'}<div style="opacity:.8;margin-top:2px">${(x.load / 60).toFixed(1)} / ${(x.cap / 60).toFixed(1)} h</div></td>`; }).join('')}</tr>`).join('') + '</tbody></table></div>';
+            }
+        }
+        $('capBody').addEventListener('click', e => { const b = e.target.closest('[data-board]'); if (b) toLine(c.fid, c.from, b.dataset.board); });
+        $('capPrev').onclick = () => { c.from = add(c.from, -7); show(); }; $('capNext').onclick = () => { c.from = add(c.from, 7); show(); };
+        $('capDate').onchange = e => { if (e.target.value) { c.from = monday(e.target.value); show(); } };
+        document.querySelectorAll('[data-cv]').forEach(b => b.onclick = () => { view = b.dataset.cv; show(); });
+        return { open(fid, lines, from, lbl) { c = { fid, lines, from: monday(from), lbl }; view = 'Weekly'; m.show(); show(); } };
+    })();
+    load();
+})();
+</script>
+}

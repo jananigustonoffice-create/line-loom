@@ -1,0 +1,274 @@
+@using LineLoom.Domain
+@model LineLoom.Controllers.TemplateEditVm
+@{
+    var t = Model.Template; var isNew = t.Id == Guid.Empty || string.IsNullOrEmpty(t.Name);
+    ViewData["Title"] = isNew ? "Create TnA template" : "TnA Templates";
+    var lockStep = LineLoom.Controllers.TnaController.LockedStep(Model.Library);
+    var defaultTeam = Model.Teams.FirstOrDefault(x => x.Name == "Merchandising")?.Id;
+    var planningTeam = Model.Teams.FirstOrDefault(x => x.Name == "Planning")?.Id;
+    var data = new
+    {
+        isNew, inUse = Model.InUse, lockId = lockStep?.Id, defaultTeam, planningTeam,
+        lib = Model.Library.Select(l => new { id = l.Id, name = l.Name, stage = TnaRules.StageLabel(l.Stage), stageKey = l.Stage.ToString(), critical = l.DefaultCritical }),
+        stages = Enum.GetValues<TnaStage>().Select(x => new { key = x.ToString(), label = TnaRules.StageLabel(x) }),
+        teams = Model.Teams.Select(x => new { id = x.Id, name = x.Name }),
+        users = Model.Users.Select(u => new { id = u.Id, label = LineLoom.Controllers.TemplateViewVm.PersonLabel(u), team = u.TeamId }),
+        steps = t.Steps.OrderBy(s => s.Seq).Select(s => new
+        {
+            lib = s.LibraryStepId, dur = s.DurationDays, team = s.TeamId, crit = s.Critical, allow = s.BuildAllowanceDays,
+            pre = s.Prereqs.Select(p => t.Steps.FirstOrDefault(x => x.Id == p.PrerequisiteStepId)?.LibraryStepId).Where(x => x != null),
+            people = s.People.Select(p => p.UserId),
+        }),
+    };
+}
+<a href="@(isNew ? "/Tna/Templates" : "/Tna/TemplateView/" + t.Id)" class="small">@(isNew ? "← Templates" : "← Template")</a>
+<h5 class="mt-2">@(isNew ? "Create new template" : "Edit template · " + t.Name)</h5>
+<div class="d-flex gap-2 my-3 flex-wrap" id="wizSteps">
+    <button type="button" class="pill pill-grey border-0" data-s="0">1. Select steps</button>
+    <button type="button" class="pill pill-grey border-0" data-s="1">2. Durations &amp; owners</button>
+    <button type="button" class="pill pill-grey border-0" data-s="2">3. Review</button>
+</div>
+<form method="post" action="/Tna/TemplateSave" id="wiz">
+    @Html.AntiForgeryToken()<input type="hidden" name="id" value="@(isNew ? "" : t.Id.ToString())" /><input type="hidden" name="stepsJson" id="stepsJson" /><input type="hidden" name="draft" id="draftFlag" value="false" />
+
+    @* ---------------- 1. select steps *@
+    <section class="card-lite" id="p0">
+        <div class="d-flex flex-wrap gap-3 align-items-end">
+            <div><label class="form-label" for="tplName">Name of the template</label><input name="name" id="tplName" class="form-control" placeholder="Enter template name" value="@t.Name" style="width:300px" /></div>
+            <div><label class="form-label" for="tplFactory">Factory</label><select name="factoryId" id="tplFactory" class="form-select"><option value="">Any</option>@foreach (var f in Model.Factories) { <option value="@f.Id" selected="@(f.Id == t.FactoryId)">@f.Name</option> }</select></div>
+            <div><label class="form-label" for="tplBuyer">Buyer</label><select name="buyerId" id="tplBuyer" class="form-select"><option value="">Any</option>@foreach (var f in Model.Buyers) { <option value="@f.Id" selected="@(f.Id == t.BuyerId)">@f.Name</option> }</select></div>
+            <button type="button" class="btn btn-outline-secondary ms-auto" data-draft title="Save without finishing; it stays Incomplete">Save as draft</button>
+            <button type="button" class="btn btn-primary" id="next0">Next</button>
+        </div>
+        <div class="small text-muted my-2" id="selInfo"></div>
+        <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+            <input class="form-control form-control-sm" id="libQ" placeholder="Search steps" aria-label="Search steps" style="width:240px" />
+            <select class="form-select form-select-sm" id="libStage" aria-label="Stage" style="width:200px"><option value="">Stage</option></select>
+            <span class="small text-muted" id="libShown"></span>
+            <button type="button" class="btn btn-sm btn-outline-primary ms-auto" data-bs-toggle="modal" data-bs-target="#newStepModal">+ New step</button>
+        </div>
+        <div class="table-wrap" style="max-height:520px"><table class="table table-sm table-hover align-middle mb-0">
+            <thead><tr><th style="width:40px"><input type="checkbox" class="form-check-input" id="selAll" aria-label="Select all shown steps" /></th><th>Steps</th><th>Stage</th><th>Critical</th></tr></thead>
+            <tbody id="libRows"></tbody></table></div>
+    </section>
+
+    @* ---------------- 2. durations & owners *@
+    <section class="card-lite d-none" id="p1">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <span class="small text-muted">Reorder with ▲ ▼. A step can have several pre-requisites; it starts after the latest one finishes.</span>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-go="0">+ Add / remove steps</button>
+        </div>
+        <div class="table-wrap mt-2" style="max-height:none"><table class="table table-sm align-middle mb-0">
+            <thead><tr><th>Reorder after</th><th>Steps</th><th>Stage</th><th>Critical</th><th>Responsible Team</th><th>Pre-requisite</th><th>Duration (days)</th><th>People in charge</th></tr></thead>
+            <tbody id="ownRows"></tbody></table></div>
+        <div id="err1" class="pill pill-bad mt-2 d-none"></div>
+        <div class="d-flex justify-content-between align-items-center mt-3">
+            <span class="small text-muted">Total duration: <b id="total1"></b> · critical path highlighted</span>
+            <div class="d-flex gap-2"><button type="button" class="btn btn-outline-secondary" data-go="0">Back</button><button type="button" class="btn btn-outline-secondary" data-draft>Save as draft</button><button type="button" class="btn btn-primary" id="next1">Next</button></div>
+        </div>
+    </section>
+
+    @* ---------------- 3. review *@
+    <section class="card-lite d-none" id="p2">
+        <div class="row g-3 mb-3">
+            <div class="col-6 col-md-3"><div class="small text-muted">Template</div><b id="rName"></b></div>
+            <div class="col-6 col-md-3"><div class="small text-muted">Factory / Buyer</div><b id="rFb"></b></div>
+            <div class="col-6 col-md-3"><div class="small text-muted">Total duration</div><b id="rTotal"></b></div>
+            <div class="col-6 col-md-3"><div class="small text-muted">Steps</div><b id="rCount"></b></div>
+        </div>
+        <div class="d-flex flex-wrap gap-1 align-items-center mb-2"><span class="pill pill-bad">Critical Path:</span><span id="rPath" class="d-flex flex-wrap gap-1"></span></div>
+        <div class="small text-warning-emphasis mb-2" id="rNoPeople"></div>
+        <div class="small text-muted mb-1">Timeline preview (days from the anchor date)</div><div id="rTimeline"></div>
+        <div class="d-flex justify-content-end gap-2 mt-3"><button type="button" class="btn btn-outline-secondary" data-go="1">Back</button><button type="button" class="btn btn-outline-secondary" data-draft>Save as draft</button><button class="btn btn-primary" id="save">@(isNew ? "Create template" : "Save template")</button></div>
+    </section>
+</form>
+<div class="modal fade" id="newStepModal" tabindex="-1" aria-labelledby="nsTitle" aria-hidden="true"><div class="modal-dialog" style="max-width:460px"><div class="modal-content">
+    <div class="modal-header"><h6 class="modal-title" id="nsTitle">New TnA step</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body d-flex flex-column gap-2">
+        <label class="small">Step name<input class="form-control" id="nsName" maxlength="200" /></label>
+        <div class="small text-danger d-none" id="nsDup">A step with this name already exists.</div>
+        <label class="small">Stage<select class="form-select" id="nsStage"></select></label>
+        <label class="small d-flex gap-2 align-items-center"><input type="checkbox" class="form-check-input" id="nsCrit" /> Critical by default</label>
+        <div class="small text-muted">The step is added to the TnA step master list and to this template.</div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button type="button" class="btn btn-primary" id="nsAdd" disabled>Add step</button></div>
+</div></div></div>
+<script id="tplData" type="application/json">@Html.Raw(System.Text.Json.JsonSerializer.Serialize(data).Replace("<", "\\u003c"))</script>
+@section Scripts {
+<script>
+(() => {
+    const D = JSON.parse(document.getElementById('tplData').textContent);
+    const $ = id => document.getElementById(id);
+    const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    let lib, pos;
+    const rebuild = () => { lib = Object.fromEntries(D.lib.map(l => [l.id, l])); pos = Object.fromEntries(D.lib.map((l, i) => [l.id, i])); };
+    rebuild();
+    const stageOrder = D.stages.map(x => x.key);
+    const teamName = id => (D.teams.find(t => t.id === id) || {}).name || '';
+    const userLabel = id => (D.users.find(u => u.id === id) || {}).label || '';
+    // wizard state: each step keyed by its library step id; pre-requisites refer to library ids too
+    const mk = id => ({ lib: id, dur: 3, team: D.defaultTeam, crit: !!(lib[id] && lib[id].critical), pre: [], people: [], allow: 0 });
+    let steps = D.steps.length ? D.steps.map(s => ({ ...s, pre: [...s.pre], people: [...s.people] }))
+        : (D.lockId ? [{ ...mk(D.lockId), dur: 0, team: D.planningTeam || D.defaultTeam }] : []);
+    let page = D.isNew ? 0 : 1;
+    const idx = id => steps.findIndex(s => s.lib === id);
+
+    function addMany(ids) {
+        ids.filter(id => idx(id) < 0).forEach(id => {
+            let k = steps.findIndex(s => pos[s.lib] > pos[id]); if (k < 0) k = steps.length;
+            const prev = steps[k - 1];
+            steps.splice(k, 0, { ...mk(id), pre: prev ? [prev.lib] : [] });
+        });
+    }
+    function remove(id) { steps = steps.filter(s => s.lib !== id); steps.forEach(s => s.pre = s.pre.filter(p => p !== id)); }
+
+    // cumulative end day per step (latest pre-requisite + own duration), loop detection, critical path
+    function calc() {
+        const by = Object.fromEntries(steps.map(s => [s.lib, s])), end = {}, state = {};
+        let loop = null;
+        const visit = (id, path) => {
+            if (state[id] === 2) return end[id];
+            if (state[id] === 1) { loop = loop || path.slice(path.indexOf(id)); return 0; }
+            state[id] = 1; const s = by[id];
+            const st = Math.max(0, ...s.pre.filter(p => by[p]).map(p => visit(p, [...path, id])));
+            state[id] = 2; return end[id] = st + (+s.dur || 0);
+        };
+        steps.forEach(s => visit(s.lib, [s.lib]));
+        if (loop) return { loop, end, total: null, path: [] };
+        let last = null; steps.forEach(s => { if (last === null || end[s.lib] > end[last]) last = s.lib; });
+        const path = []; for (let c = last; c && !path.includes(c);) { path.unshift(c); const pr = by[c].pre.filter(p => by[p]); c = pr.length ? pr.reduce((a, b) => end[b] > end[a] ? b : a) : null; }
+        return { loop: null, end, total: steps.length ? Math.max(...steps.map(s => end[s.lib])) : 0, path };
+    }
+
+    const visible = () => {
+        const q = $('libQ').value.trim().toLowerCase(), st = $('libStage').value, sel = new Set(steps.map(s => s.lib));
+        return D.lib.filter(l => (!q || l.name.toLowerCase().includes(q)) && (!st || (st === '__sel' ? sel.has(l.id) : l.stageKey === st)));
+    };
+    function renderLib() {
+        const sel = new Set(steps.map(s => s.lib)), vis = visible();
+        $('selAll').checked = vis.length > 0 && vis.every(l => sel.has(l.id));
+        $('libShown').textContent = `${vis.length} shown`;
+        $('selInfo').textContent = `${steps.length} of ${D.lib.length} steps selected. Steps, stages and the default Critical flag come from the TnA step master list.` + (D.lockId ? ` ${lib[D.lockId].name} is always included.` : '');
+        $('libRows').innerHTML = vis.map(l => `<tr data-id="${l.id}" style="cursor:pointer;${l.id === D.lockId ? 'opacity:.7' : ''}">
+            <td><input type="checkbox" class="form-check-input" ${sel.has(l.id) ? 'checked' : ''} ${l.id === D.lockId ? 'disabled' : ''} aria-label="${esc(l.name)}" tabindex="-1" /></td>
+            <td>${esc(l.name)}</td><td>${esc(l.stage)}</td><td>${l.critical}</td></tr>`).join('');
+    }
+    $('libRows').addEventListener('click', e => {
+        const tr = e.target.closest('tr'); if (!tr) return; const id = tr.dataset.id;
+        if (id === D.lockId) return;
+        idx(id) >= 0 ? remove(id) : addMany([id]); renderLib();
+    });
+    $('selAll').addEventListener('change', () => {
+        const vis = visible();
+        if (vis.every(l => idx(l.id) >= 0)) vis.filter(l => l.id !== D.lockId).map(l => l.id).forEach(remove); else addMany(vis.map(l => l.id));
+        renderLib();
+    });
+    $('libStage').innerHTML += D.stages.map(x => `<option value="${x.key}">${esc(x.label)}</option>`).join('') + '<option value="__sel">Selected only</option>';
+    $('nsStage').innerHTML = D.stages.map(x => `<option value="${x.key}" ${x.key === 'PreProduction' ? 'selected' : ''}>${esc(x.label)}</option>`).join('');
+    $('libQ').addEventListener('input', renderLib); $('libStage').addEventListener('change', renderLib);
+
+    // "+ New step": add to the master list (server) and to this template
+    const dup = () => { const n = $('nsName').value.trim().toLowerCase(); return D.lib.some(l => l.name.toLowerCase() === n); };
+    $('nsName').addEventListener('input', () => { $('nsDup').textContent = 'A step with this name already exists.'; $('nsDup').classList.toggle('d-none', !dup()); $('nsAdd').disabled = !$('nsName').value.trim() || dup(); });
+    document.getElementById('newStepModal').addEventListener('show.bs.modal', () => { $('nsName').value = ''; $('nsCrit').checked = false; $('nsDup').classList.add('d-none'); $('nsAdd').disabled = true; });
+    $('nsAdd').addEventListener('click', async () => {
+        $('nsAdd').disabled = true;
+        const body = new FormData(); body.append('name', $('nsName').value.trim()); body.append('stage', $('nsStage').value); body.append('critical', $('nsCrit').checked);
+        body.append('__RequestVerificationToken', document.querySelector('#wiz input[name=__RequestVerificationToken]').value);
+        const r = await fetch('/Tna/LibraryStepAdd', { method: 'POST', body });
+        const j = await r.json().catch(() => ({ error: 'Could not add the step.' }));
+        if (!r.ok) { $('nsDup').textContent = j.error || 'Could not add the step.'; $('nsDup').classList.remove('d-none'); $('nsAdd').disabled = false; return; }
+        // keep the master list in stage order: after the last step of the same (or an earlier) stage
+        const k = D.lib.findLastIndex(l => stageOrder.indexOf(l.stageKey) <= stageOrder.indexOf(j.stageKey)); D.lib.splice(k + 1, 0, j);
+        rebuild(); addMany([j.id]); renderLib();
+        bootstrap.Modal.getInstance(document.getElementById('newStepModal')).hide();
+    });
+
+    const chip = (txt, act, val) => `<span class="pill pill-grey me-1 mb-1" style="display:inline-flex;gap:4px;align-items:center">${esc(txt)}<button type="button" class="btn btn-sm btn-link p-0 lh-1 text-decoration-none" data-act="${act}" data-val="${val}" aria-label="Remove ${esc(txt)}">×</button></span>`;
+    function renderOwn() {
+        const c = calc(), crit = new Set(c.path);
+        $('ownRows').innerHTML = steps.map((s, k) => {
+            const others = steps.filter(o => o.lib !== s.lib && !s.pre.includes(o.lib));
+            const users = [...D.users].sort((a, b) => (b.team === s.team) - (a.team === s.team)).filter(u => !s.people.includes(u.id));
+            return `<tr data-k="${k}" class="${crit.has(s.lib) ? 'mg-crit-row' : ''}">
+                <td class="text-nowrap"><b style="display:inline-block;min-width:20px">${k + 1}</b>
+                    <button type="button" class="btn btn-sm btn-link p-0 px-1" data-act="up" ${k === 0 ? 'disabled' : ''} aria-label="Move up">▲</button><button type="button" class="btn btn-sm btn-link p-0 px-1" data-act="down" ${k === steps.length - 1 ? 'disabled' : ''} aria-label="Move down">▼</button></td>
+                <td>${esc(lib[s.lib].name)}</td><td class="small">${esc(lib[s.lib].stage)}</td>
+                <td><input type="checkbox" class="form-check-input" data-act="crit" ${s.crit ? 'checked' : ''} aria-label="Critical ${esc(lib[s.lib].name)}" /></td>
+                <td><select class="form-select form-select-sm" data-act="team" style="min-width:140px"><option value="">—</option>${D.teams.map(t => `<option value="${t.id}" ${t.id === s.team ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
+                <td style="min-width:220px">${s.pre.map(p => chip(`${idx(p) + 1}. ${lib[p].name}`, 'unpre', p)).join('')}${s.pre.length ? '' : '<div class="small text-muted">None (starts day 0)</div>'}
+                    ${others.length ? `<select class="form-select form-select-sm mt-1" data-act="pre" aria-label="Add pre-requisite for ${esc(lib[s.lib].name)}"><option value="">+ Add pre-requisite</option>${others.map(o => `<option value="${o.lib}">${idx(o.lib) + 1}. ${esc(lib[o.lib].name)}</option>`).join('')}</select>` : ''}</td>
+                <td><input type="number" min="0" max="3650" class="form-control form-control-sm" style="width:80px" data-act="dur" value="${s.dur}" aria-label="Duration" /></td>
+                <td style="min-width:200px">${s.people.map(p => chip(userLabel(p), 'unperson', p)).join('')}
+                    <select class="form-select form-select-sm mt-1" data-act="person" aria-label="Add person for ${esc(lib[s.lib].name)}"><option value="">+ Add person</option>${users.map(u => `<option value="${u.id}">${esc(u.label)}${u.team ? ' · ' + esc(teamName(u.team)) : ''}</option>`).join('')}</select></td></tr>`;
+        }).join('');
+        $('total1').textContent = c.loop ? '—' : `${c.total} days`;
+        const err = c.loop ? `Loop in pre-requisites at step ${idx(c.loop[0]) + 1}: ${c.loop.map(x => lib[x].name).join(' → ')}` : '';
+        $('err1').textContent = err; $('err1').classList.toggle('d-none', !err);
+    }
+    const own = $('ownRows');
+    own.addEventListener('click', e => {
+        const b = e.target.closest('[data-act]'); if (!b || b.tagName === 'SELECT' || b.tagName === 'INPUT') return;
+        const k = +b.closest('tr').dataset.k, s = steps[k];
+        if (b.dataset.act === 'up' || b.dataset.act === 'down') { const q = k + (b.dataset.act === 'up' ? -1 : 1); [steps[k], steps[q]] = [steps[q], steps[k]]; }
+        if (b.dataset.act === 'unpre') s.pre = s.pre.filter(p => p !== b.dataset.val);
+        if (b.dataset.act === 'unperson') s.people = s.people.filter(p => p !== b.dataset.val);
+        renderOwn();
+    });
+    own.addEventListener('change', e => {
+        const el = e.target, act = el.dataset.act; if (!act) return;
+        const s = steps[+el.closest('tr').dataset.k];
+        if (act === 'crit') s.crit = el.checked;
+        if (act === 'team') s.team = el.value || null;
+        if (act === 'dur') s.dur = Math.max(0, Math.min(3650, parseInt(el.value) || 0));
+        if (act === 'pre' && el.value) s.pre.push(el.value);
+        if (act === 'person' && el.value) s.people.push(el.value);
+        renderOwn();
+    });
+
+    function renderReview() {
+        const c = calc();
+        $('rName').textContent = $('tplName').value.trim();
+        $('rFb').textContent = `${$('tplFactory').selectedOptions[0].textContent} · ${$('tplBuyer').selectedOptions[0].textContent}`;
+        $('rTotal').textContent = `${c.total} days`; $('rCount').textContent = steps.length;
+        $('rPath').innerHTML = c.path.map(id => `<span class="pill pill-grey">${esc(lib[id].name)}</span>`).join('');
+        const none = steps.filter(s => !s.people.length).map(s => lib[s.lib].name);
+        $('rNoPeople').textContent = none.length ? `No people in charge yet for: ${none.join(', ')}` : '';
+        $('rTimeline').innerHTML = steps.map(s => { const e = c.end[s.lib], st = e - s.dur, pct = v => c.total ? v / c.total * 100 : 0, cr = c.path.includes(s.lib);
+            return `<div class="d-flex align-items-center gap-2 mb-1"><div class="small text-truncate" style="width:230px" title="${esc(lib[s.lib].name)}">${esc(lib[s.lib].name)}</div><div class="flex-grow-1 position-relative" style="height:12px;background:color-mix(in srgb,var(--muted) 14%,transparent);border-radius:4px"><div style="position:absolute;left:${pct(st)}%;width:${Math.max(1, pct(s.dur))}%;height:12px;border-radius:4px;background:${cr ? 'var(--warn)' : 'var(--brand)'}"></div></div><div class="small text-muted" style="width:96px">day ${st} → ${e}</div></div>`; }).join('');
+    }
+
+    function show(p) {
+        page = p;
+        ['p0', 'p1', 'p2'].forEach((id, i) => $(id).classList.toggle('d-none', i !== p));
+        document.querySelectorAll('#wizSteps [data-s]').forEach(b => { const s = +b.dataset.s; b.className = `pill border-0 pill-${s <= p ? 'ok' : 'grey'}`; b.style.cursor = s < p ? 'pointer' : 'default'; });
+        if (p === 0) renderLib(); if (p === 1) renderOwn(); if (p === 2) renderReview();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    document.querySelectorAll('#wizSteps [data-s]').forEach(b => b.addEventListener('click', () => { if (+b.dataset.s < page) show(+b.dataset.s); }));
+    document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => show(+b.dataset.go)));
+    const can0 = () => $('tplName').value.trim() && steps.length;
+    $('tplName').addEventListener('input', () => $('next0').disabled = !can0());
+    $('next0').addEventListener('click', () => { if (can0()) show(1); });
+    $('next1').addEventListener('click', () => { if (!calc().loop) show(2); else renderOwn(); });
+    // "Save as draft": saves what is there (name required, no pre-requisite loop); the template stays Incomplete
+    const draftBtns = () => document.querySelectorAll('[data-draft]');
+    draftBtns().forEach(b => b.addEventListener('click', () => {
+        if (!$('tplName').value.trim()) { $('tplName').focus(); return; }
+        if (calc().loop) { show(1); return; }
+        $('draftFlag').value = 'true'; $('wiz').requestSubmit();
+    }));
+    $('tplName').addEventListener('input', () => draftBtns().forEach(b => b.disabled = !$('tplName').value.trim()));
+    draftBtns().forEach(b => b.disabled = !$('tplName').value.trim());
+    $('wiz').addEventListener('submit', e => {
+        const draft = $('draftFlag').value === 'true';
+        if ((!draft && page !== 2) || calc().loop) { e.preventDefault(); $('draftFlag').value = 'false'; return; }
+        $('stepsJson').value = JSON.stringify(steps.map(s => ({ lib: s.lib, dur: +s.dur || 0, team: s.team || null, crit: !!s.crit, allow: s.allow || 0, people: s.people, pre: s.pre.map(p => idx(p) + 1).filter(n => n > 0) })));
+    });
+    $('libRows').addEventListener('click', () => $('next0').disabled = !can0());
+    $('selAll').addEventListener('change', () => $('next0').disabled = !can0());
+    $('next0').disabled = !can0();
+    show(page);
+})();
+</script>
+}

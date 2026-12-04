@@ -1,0 +1,285 @@
+@model LineLoom.Controllers.BookDashboardVm
+@using LineLoom.Domain
+@using System.Globalization
+@{
+    var inv = CultureInfo.InvariantCulture;
+    var region = Model.Region;
+    string Name(OrderBookRegion r) => OrderBookRules.Title(r).Replace(" Order Book", "");
+    ViewData["Title"] = Name(region) + " dashboard";
+    var slug = OrderBookRules.Slug(region);
+    var ob = "/OrderBook/" + slug;
+    var fc = "/Forecast/" + slug;
+    var today = Model.Today;
+    var open = Model.Open;
+    var me = Model.Books.First(x => x.Region == region);
+    static string K(decimal v) => Math.Abs(v) >= 1_000_000 ? (v / 1_000_000).ToString("0.##", CultureInfo.InvariantCulture) + "M" : Math.Abs(v) >= 10_000 ? (v / 1000).ToString("0.#", CultureInfo.InvariantCulture) + "K" : v.ToString("N0");
+    static int P(decimal a, decimal d) => d <= 0 ? 0 : (int)Math.Round(100 * a / d);
+    static string Months(LineLoom.Controllers.BookSnapshot s) => s.RunRateMin > 0 ? (s.ToSewMin / s.RunRateMin).ToString("0.0", CultureInfo.InvariantCulture) : "–";
+    string W(decimal v, decimal max) => (max <= 0 ? 0 : 100 * v / max).ToString("0.#", inv);
+
+    var late = open.Where(e => e.IsBacklog(today)).ToList();
+    var lateMin = late.Sum(e => e.ToBeSewnMin);
+    var ready = open.Where(e => e.ToBeSewn == 0).ToList();
+    var readyPcs = ready.Sum(e => e.BalanceToShip);
+    var cover = me.RunRateMin > 0 ? me.ToSewMin / me.RunRateMin : (decimal?)null;
+
+    // forecast not yet turned into orders, over the months that have a forecast
+    var covered = Model.Ahead.Where(m => m.FcMin > 0).ToList();
+    var fcMin = covered.Sum(m => m.FcMin);
+    var bookedMin = covered.Sum(m => m.BookedMin);
+    var gap = covered.Sum(m => Math.Max(0, m.FcMin - m.BookedMin));
+    var over = covered.Where(m => m.BookedMin > m.FcMin).ToList();
+    var maxAhead = Math.Max(1m, Model.Ahead.Count == 0 ? 1 : Model.Ahead.Max(m => Math.Max(m.FcMin, m.BookedMin)));
+    var linesTotal = Model.Categories.Sum(c => c.LinesNeeded ?? 0);
+    var noOutput = Model.Categories.Count(c => c.Category != 0 && c.Output is not > 0);
+    var worst = late.OrderByDescending(e => e.ToBeSewnMin).Take(10).ToList();
+
+    // due for sewing in the next 30 days with nothing sewn yet
+    var soon = open.Where(e => e.ProducedQty == 0 && e.ProductionDue is { } d && d >= today && d <= today.AddDays(30)).OrderBy(e => e.ProductionDue).ToList();
+    var factories = open.GroupBy(e => e.Factory ?? "(no location)")
+        .Select(g => (Name: g.Key, N: g.Count(), Min: g.Sum(e => e.ToBeSewnMin), Late: g.Sum(e => e.IsBacklog(today) ? e.ToBeSewnMin : 0), Ready: g.Sum(e => e.ToBeSewn == 0 ? e.BalanceToShip : 0)))
+        .OrderByDescending(x => x.Min).ToList();
+    var maxFac = Math.Max(1m, factories.Count == 0 ? 1 : factories[0].Min);
+    var topModels = open.GroupBy(e => e.Model).Select(g => (Name: g.Key, Pcs: g.Sum(e => e.BalanceToShip))).OrderByDescending(x => x.Pcs).Take(10).ToList();
+    var maxModel = Math.Max(1, topModels.Count == 0 ? 1 : topModels[0].Pcs);
+    var maxTrend = Math.Max(1, Model.Trend.Count == 0 ? 1 : Model.Trend.Max(t => Math.Max(t.Received, t.Sewn)));
+    var fcBefore = Model.Changes.Sum(x => x.Before);
+    var fcNet = Model.Changes.Sum(x => x.Now - x.Before);
+
+    // decisions, most urgent first: (level, title, detail, link, link text)
+    var todo = new List<(string Level, string Title, string Detail, string Href, string Link)>();
+    if (late.Count > 0)
+    {
+        todo.Add(("bad", $"Recover {late.Count:N0} overdue orders", $"{K(late.Sum(e => e.ToBeSewn))} pcs · {K(lateMin)} minutes are past production due ({P(lateMin, me.ToSewMin)}% of all sewing left). Re-plan lines or agree new dates with the buyer.", $"{ob}?Tab=Open&Focus=overdue&From=2000-01&To=2100-12", "See overdue"));
+    }
+    if (soon.Count > 0)
+    {
+        todo.Add(("bad", $"Start {soon.Count:N0} orders due in 30 days", $"{K(soon.Sum(e => e.Qty))} pcs have no sewing yet. Confirm materials and line allocation.", "#bdx-soon", "See list"));
+    }
+    if (readyPcs > 0)
+    {
+        todo.Add(("warn", $"Ship {K(readyPcs)} finished pieces", $"{ready.Count:N0} orders are fully sewn but not shipped.", $"{ob}?Tab=Open&Focus=ready", "See ready"));
+    }
+    if (Model.Forecast == null)
+    {
+        todo.Add(("warn", "Load a buyer forecast", "Without a forecast, future demand and lines needed cannot be shown.", fc, "Open forecast"));
+    }
+    else if (gap > 0)
+    {
+        todo.Add(("warn", $"Chase or protect {K(gap)} forecast minutes", "Forecast in the coming months that has no order yet. Confirm with the buyer before releasing that capacity.", fc, "Forecast vs Actual"));
+    }
+    if (over.Count > 0)
+    {
+        todo.Add(("bad", "Orders above forecast", $"{string.Join(", ", over.Select(m => m.Month.ToString("MMM yy", inv)))}: booked work is more than forecast. Check capacity for these months.", fc, "Forecast vs Actual"));
+    }
+    if (Model.UnknownSmv > 0 || noOutput > 0)
+    {
+        todo.Add(("info", "Complete the planning data", $"{Model.UnknownSmv:N0} forecast lines without SMV · {noOutput:N0} categories without output per line. Lines needed is understated until these are filled.", $"{fc}/Categories", "Fix data"));
+    }
+}
+
+<div class="bdx">
+    <div class="bdx-books">
+        @foreach (var s in Model.Books)
+        {
+            <a class="bdx-book @(s.Region == region ? "on" : "")" href="/BookDashboard/@OrderBookRules.Slug(s.Region)" aria-current="@(s.Region == region ? "page" : null)">
+                <h5>@Name(s.Region) <small>@(s.Region == region ? "● showing" : "click to view")</small></h5>
+                <div>
+                    <span><b>@K(s.ToShip)</b>pcs to ship</span>
+                    <span><b>@s.Orders.ToString("N0")</b>open orders</span>
+                    <span><b>@s.Overdue.ToString("N0")</b>overdue</span>
+                    <span><b>@Months(s)</b>months of work</span>
+                </div>
+            </a>
+        }
+    </div>
+
+    <partial name="_Command" model="Model" />
+
+    <details class="cm-more" id="bdMore" open>
+    <summary>Detailed tables: order book, forecast and action lists</summary>
+    <p><a href="/BookDashboard/@(slug)/Analysis">Open Order analysis ›</a></p>
+    <h4 class="bdx-h">Order book</h4>
+    <div class="bdx-grid">
+        <section class="bdx-card">
+            <h6>Orders coming in vs pieces sewn (last 6 months)</h6>
+            <div class="bdx-legend"><span><i style="background:#f59e0b"></i>Received</span><span><i style="background:#0f766e"></i>Sewn</span></div>
+            <div class="bdx-cols">
+                @foreach (var t in Model.Trend)
+                {
+                    <div title="@t.Month.ToString("MMMM yyyy", inv): received @t.Received.ToString("N0") · sewn @t.Sewn.ToString("N0") pcs">
+                        <p><i style="height:@W(t.Received, maxTrend)%;background:#f59e0b"></i><i style="height:@W(t.Sewn, maxTrend)%;background:#0f766e"></i></p>
+                        <em>@t.Month.ToString("MMM yy", inv)</em>
+                        <small>@K(t.Received) / @K(t.Sewn)</small>
+                    </div>
+                }
+            </div>
+            <div class="small text-muted">Received / sewn pieces. The current month is still running.</div>
+        </section>
+        <section class="bdx-card">
+            <h6>Factory workload (minutes to sew)</h6>
+            <div class="table-responsive bdx-scroll"><table class="table table-sm mb-0">
+                <thead><tr><th>Factory</th><th class="text-end">Orders</th><th style="width:35%">Load</th><th class="text-end">Minutes</th><th class="text-end">Overdue min</th><th class="text-end">Ready pcs</th></tr></thead>
+                <tbody>
+                @foreach (var x in factories)
+                {
+                    <tr>
+                        <td class="fw-semibold">@x.Name</td><td class="text-end">@x.N.ToString("N0")</td>
+                        <td><div class="bdx-bar"><i style="width:@W(x.Min, maxFac)%"></i></div></td>
+                        <td class="text-end">@x.Min.ToString("N0")</td><td class="text-end @(x.Late > 0 ? "text-danger fw-semibold" : "")">@x.Late.ToString("N0")</td><td class="text-end">@x.Ready.ToString("N0")</td>
+                    </tr>
+                }
+                </tbody>
+            </table></div>
+        </section>
+    </div>
+    <section class="bdx-card">
+        <h6>Top 10 models still to ship</h6>
+        @foreach (var m in topModels)
+        {
+            <a class="bdx-rank" href="@(ob)?Tab=Open&Q=@Uri.EscapeDataString(m.Name)"><span>@m.Name</span><div class="bdx-bar"><i style="width:@W(m.Pcs, maxModel)%"></i></div><b>@m.Pcs.ToString("N0")</b></a>
+        }
+    </section>
+
+    <h4 class="bdx-h">Forecast &amp; capacity</h4>
+    <div class="bdx-grid">
+        <section class="bdx-card">
+            <h6>Next 6 months: forecast vs booked orders (minutes)</h6>
+            <div class="bdx-legend"><span><i style="background:#8b5cf6"></i>Forecast</span><span><i style="background:#2a78d6"></i>Booked orders</span></div>
+            <div class="bdx-cols">
+                @foreach (var m in Model.Ahead)
+                {
+                    <div title="@m.Month.ToString("MMMM yyyy", inv): forecast @m.FcMin.ToString("N0") · booked @m.BookedMin.ToString("N0") minutes">
+                        <p><i style="height:@W(m.FcMin, maxAhead)%;background:#8b5cf6"></i><i style="height:@W(m.BookedMin, maxAhead)%;background:#2a78d6"></i></p>
+                        <em>@m.Month.ToString("MMM yy", inv)</em>
+                    </div>
+                }
+            </div>
+            <div class="table-responsive"><table class="table table-sm mb-0">
+                <thead><tr><th>Month</th><th class="text-end">Forecast</th><th class="text-end">Booked</th><th class="text-end">Gap</th><th class="text-end">Booked %</th></tr></thead>
+                <tbody>
+                @foreach (var m in Model.Ahead)
+                {
+                    <tr>
+                        <td>@m.Month.ToString("MMM yyyy", inv)</td>
+                        <td class="text-end">@(m.FcMin > 0 ? m.FcMin.ToString("N0") : "–")</td>
+                        <td class="text-end">@m.BookedMin.ToString("N0")</td>
+                        <td class="text-end">@(m.FcMin > 0 ? (m.FcMin - m.BookedMin).ToString("N0") : "–")</td>
+                        <td class="text-end fw-semibold">@(m.FcMin > 0 ? P(m.BookedMin, m.FcMin) + "%" : "–")</td>
+                    </tr>
+                }
+                </tbody>
+            </table></div>
+        </section>
+
+        <section class="bdx-card">
+            <h6>Capacity: lines needed by category</h6>
+            @if (Model.Categories.Count == 0)
+            {
+                <div class="text-muted">No buyer forecast loaded.</div>
+            }
+            else
+            {
+                <div class="table-responsive bdx-scroll"><table class="table table-sm mb-0">
+                    <thead><tr><th>Category</th><th class="text-end">Demand min / month</th><th class="text-end">Recent output</th><th class="text-end">Lines needed</th><th>Lines</th></tr></thead>
+                    <tbody>
+                    @foreach (var c in Model.Categories.OrderByDescending(c => c.Demand))
+                    {
+                        var short_ = c.Recent > 0 && c.Demand > c.Recent * 1.1m;
+                        <tr>
+                            <td class="fw-semibold">@(c.Category == 0 ? "" : c.Category + " ")@c.Name</td>
+                            <td class="text-end">@c.Demand.ToString("N0")</td>
+                            <td class="text-end">@(c.Recent > 0 ? c.Recent.ToString("N0") : "–") @if (short_) { <span class="bdx-flag" title="Demand is more than 10% above recent output">▲ ramp up</span> }</td>
+                            <td class="text-end">@(c.LinesNeeded?.ToString("0.0", inv) ?? "–")</td>
+                            <td>@c.Lines</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table></div>
+            }
+        </section>
+    </div>
+
+    <section class="bdx-card">
+        <h6>What changed in the buyer forecast?</h6>
+        @if (Model.Previous == null)
+        {
+            <div class="text-muted">Needs at least two buyer forecasts to compare.</div>
+        }
+        else if (Model.Changes.Count == 0)
+        {
+            <div class="text-muted">No change since the forecast of @Model.Previous.SnapshotDate.ToString("dd-MMM-yy", inv), for the months both cover.</div>
+        }
+        else
+        {
+            <div class="mb-2">Since @Model.Previous.SnapshotDate.ToString("dd-MMM-yy", inv): net <b class="@(fcNet < 0 ? "text-danger" : "text-success")">@(fcNet > 0 ? "+" : "")@fcNet.ToString("N0") pcs</b> across @Model.Changes.Count.ToString("N0") changed models, for the months both forecasts cover.</div>
+            <div class="table-responsive"><table class="table table-sm mb-0">
+                <thead><tr><th>Biggest changes: model</th><th class="text-end">Before pcs</th><th class="text-end">Now pcs</th><th class="text-end">Change</th></tr></thead>
+                <tbody>
+                @foreach (var x in Model.Changes.Take(10))
+                {
+                    var diff = x.Now - x.Before;
+                    <tr><td class="fw-semibold">@x.Model</td><td class="text-end">@x.Before.ToString("N0")</td><td class="text-end">@x.Now.ToString("N0")</td><td class="text-end fw-semibold @(diff < 0 ? "text-danger" : "text-success")">@(diff > 0 ? "▲ +" : "▼ ")@diff.ToString("N0")</td></tr>
+                }
+                </tbody>
+            </table></div>
+        }
+    </section>
+
+    <h4 class="bdx-h">Action lists</h4>
+    <section class="bdx-card" id="bdx-soon">
+        <h6>Due in 30 days, not started (@Math.Min(15, soon.Count) of @soon.Count.ToString("N0"))</h6>
+        <div class="table-responsive"><table class="table table-sm table-hover mb-0">
+            <thead><tr><th>MIE PO</th><th>Model</th><th>Colour</th><th>Location</th><th>Prod due</th><th class="text-end">Days left</th><th class="text-end">Qty</th><th class="text-end">Minutes</th></tr></thead>
+            <tbody>
+            @foreach (var e in soon.Take(15))
+            {
+                <tr>
+                    <td><a href="@(ob)/Edit/@e.Id">@e.MiePo</a></td><td>@e.Model</td><td>@e.Colour</td><td>@e.Location</td>
+                    <td>@(e.ProductionDue?.ToString("dd-MMM-yy", inv))</td><td class="text-end fw-semibold">@(e.ProductionDue!.Value.DayNumber - today.DayNumber)</td>
+                    <td class="text-end">@e.Qty.ToString("N0")</td><td class="text-end">@e.ToBeSewnMin.ToString("N0")</td>
+                </tr>
+            }
+            @if (soon.Count == 0) { <tr><td colspan="8" class="text-center text-muted py-3">Everything due in 30 days has started.</td></tr> }
+            </tbody>
+        </table></div>
+    </section>
+
+    <section class="bdx-card">
+        <h6>Biggest overdue orders (by minutes)</h6>
+        <div class="table-responsive"><table class="table table-sm table-hover mb-0">
+            <thead><tr><th>MIE PO</th><th>Model</th><th>Colour</th><th>Location</th><th>Prod due</th><th class="text-end">Days late</th><th class="text-end">To be sew</th><th class="text-end">Minutes</th></tr></thead>
+            <tbody>
+            @foreach (var e in worst)
+            {
+                <tr>
+                    <td><a href="@(ob)/Edit/@e.Id">@e.MiePo</a></td><td>@e.Model</td><td>@e.Colour</td><td>@e.Location</td>
+                    <td>@(e.ProductionDue?.ToString("dd-MMM-yy", inv))</td><td class="text-end text-danger fw-semibold">@((today.DayNumber - e.ProductionDue!.Value.DayNumber).ToString("N0"))</td>
+                    <td class="text-end">@e.ToBeSewn.ToString("N0")</td><td class="text-end">@e.ToBeSewnMin.ToString("N0")</td>
+                </tr>
+            }
+            @if (worst.Count == 0) { <tr><td colspan="8" class="text-center text-muted py-3">Nothing overdue.</td></tr> }
+            </tbody>
+        </table></div>
+    </section>
+    </details>
+
+    <section class="bdx-card">
+        <h6>Decisions needed — @Name(region)</h6>
+        @foreach (var d in todo)
+        {
+            <div class="bdx-todo @d.Level">
+                <i aria-hidden="true">@(d.Level == "bad" ? "⚠" : d.Level == "warn" ? "!" : "i")</i>
+                <div><b>@d.Title</b><span>@d.Detail</span></div>
+                <a class="btn btn-sm btn-outline-primary" href="@d.Href">@d.Link</a>
+            </div>
+        }
+        @if (todo.Count == 0) { <div class="text-muted">Nothing urgent: no overdue, unshipped or forecast gaps found.</div> }
+    </section>
+</div>
+
+@section Scripts {
+<script>
+document.querySelectorAll('a[href="#bdx-soon"]').forEach(a => a.addEventListener('click', () => document.getElementById('bdMore').open = true));
+</script>
+}

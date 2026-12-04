@@ -1,0 +1,165 @@
+@model LineLoom.Controllers.OrdersVm
+@{
+    ViewData["Title"] = "Orders";
+    var f = Model.F;
+    var canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "orders.edit");
+    var ret = Context.Request.Path + Context.Request.QueryString;
+    string TabUrl(string t) { var q = Context.Request.Query.Where(k => k.Key is not ("Tab" or "page")).Select(k => $"{k.Key}={Uri.EscapeDataString(k.Value.ToString())}").Append($"Tab={t}"); return "/Orders?" + string.Join("&", q); }
+    var exportQs = Context.Request.QueryString.Value;
+}
+@if (Model.Template != null)
+{
+    <div class="alert alert-info">Assigning TnA template <strong>@Model.Template.Name</strong> — showing orders for @(Model.Template.FactoryId != null ? "its factory" : "all factories") and @(Model.Template.BuyerId != null ? "its buyer" : "all buyers"). Tick orders, then <em>Assign TnA to Orders</em>.</div>
+}
+<div class="stat-grid">
+    <a class="stat" href="/Orders"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3 3 7.5v9L12 21l9-4.5v-9z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/></svg></div><div class="k">Active orders</div><div class="v">@Model.Tiles[0]</div></a>
+    <a class="stat warn" href="/Orders?Allocation=none"><div class="ico"><svg viewBox="0 0 24 24"><path d="M3 21h18M5 21V9l5 3V9l5 3V5h4v16"/></svg></div><div class="k">Waiting for a factory</div><div class="v">@Model.Tiles[1]</div></a>
+    <a class="stat bad" href="/Orders?Tna=none"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></div><div class="k">Without a TnA</div><div class="v">@Model.Tiles[2]</div></a>
+    <a class="stat teal" href="/Orders?Tab=Shipped"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg></div><div class="k">Shipped</div><div class="v">@Model.Tiles[3]</div></a>
+</div>
+<ul class="nav nav-tabs mb-3">
+    @foreach (var t in new[] { "Active", "Shipped" }) { <li class="nav-item"><a class="nav-link @(t == f.Tab ? "active" : "")" href="@TabUrl(t)">@t</a></li> }
+</ul>
+<form method="get" class="toolbar">
+    <input type="hidden" name="Tab" value="@f.Tab" /><input type="hidden" name="TnaTemplate" value="@f.TnaTemplate" />
+    <select name="Type" class="form-select form-select-sm"><option value="">Type of order</option>@foreach (var t in new[] { "Confirmed", "Provisional" }) { <option value="@t" selected="@(f.Type == t)">@t.ToUpperInvariant()</option> }</select>
+    <select name="Buyer" class="form-select form-select-sm"><option value="">Buyer</option>@foreach (var b in Model.Buyers) { <option value="@b.Id" selected="@(f.Buyer == b.Id)">@b.Name</option> }</select>
+    <input name="Style" class="form-control form-control-sm" placeholder="Style" value="@f.Style" style="width:110px" />
+    <input name="Season" class="form-control form-control-sm" placeholder="Season" value="@f.Season" style="width:100px" />
+    <input name="Po" class="form-control form-control-sm" placeholder="Buyer PO" value="@f.Po" style="width:110px" />
+    <input name="Color" class="form-control form-control-sm" placeholder="Color" value="@f.Color" style="width:100px" />
+    <select name="ProductType" class="form-select form-select-sm"><option value="">Product type</option>@foreach (var b in Model.ProductTypes) { <option value="@b.Id" selected="@(f.ProductType == b.Id)">@b.Name</option> }</select>
+    <select name="Tna" class="form-select form-select-sm"><option value="">TnA status</option><option value="none" selected="@(f.Tna == "none")">Not assigned</option><option value="assigned" selected="@(f.Tna == "assigned")">Assigned</option></select>
+    <select name="Allocation" class="form-select form-select-sm"><option value="">Factory allocation</option><option value="none" selected="@(f.Allocation == "none")">Not allocated</option><option value="allocated" selected="@(f.Allocation == "allocated")">Allocated</option></select>
+    <input type="date" name="DeliveryFrom" class="form-control form-control-sm" value="@f.DeliveryFrom?.ToString("yyyy-MM-dd")" title="Delivery from" />
+    <input type="date" name="DeliveryTo" class="form-control form-control-sm" value="@f.DeliveryTo?.ToString("yyyy-MM-dd")" title="Delivery to" />
+    <button class="btn btn-sm btn-outline-primary">Apply</button>
+    <a class="btn btn-sm btn-link" href="/Orders?Tab=@f.Tab">Clear</a>
+</form>
+
+<form method="post" id="bulk">
+    @Html.AntiForgeryToken()<input type="hidden" name="returnUrl" value="@ret" />
+    <div class="toolbar">
+        @if (canEdit)
+        {
+            <a class="btn btn-sm btn-primary" href="/Orders/Import">Import orders</a>
+            @if (Model.Template != null) { <button class="btn btn-sm btn-success" data-bulk formaction="/Tna/AssignToOrders" name="templateId" value="@Model.Template.Id" data-confirm="Assign template '@Model.Template.Name' to the ticked orders? Orders that already have TnA will be skipped.">Assign TnA to Orders</button> }
+            <button type="button" class="btn btn-sm btn-outline-primary" data-bulk disabled id="bulkAllocBtn">Bulk allocate</button>
+            <div class="dropdown">
+                <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bulk disabled>⋮ More</button>
+                <ul class="dropdown-menu">
+                    <li><button class="dropdown-item" formaction="/Orders/BulkShip" data-confirm="Mark the ticked orders as shipped?">Bulk mark as shipped</button></li>
+                    <li><button class="dropdown-item text-danger" formaction="/Orders/BulkDelete" data-confirm="Permanently delete the ticked orders, their TnA and plans? This cannot be undone.">Delete</button></li>
+                </ul>
+            </div>
+        }
+        <a class="btn btn-sm btn-outline-success" href="/Orders/Export@exportQs">Export Excel</a>
+    </div>
+    <div class="table-wrap">
+        <table class="table table-hover table-sm align-middle mb-0">
+            <thead><tr>@if (canEdit) {<th><input type="checkbox" class="check-all" /></th>}<th>Order ID</th><th>Type</th><th>Buyer</th><th>Style</th><th>Season</th><th>Buyer PO</th><th>Color</th><th>Product type</th><th>SMV</th><th class="text-end">Order qty</th><th>Delivery</th><th>Factory</th><th>TnA</th></tr></thead>
+            <tbody>
+            @foreach (var o in Model.Page.Items)
+            {
+                <tr>
+                    @if (canEdit) {<td><input type="checkbox" class="row-check" name="orderIds" value="@o.Id" aria-label="Select @o.OrderKey" data-key="@o.OrderKey" data-alloc="@(o.Splits.Count > 0 ? "1" : "0")" data-pt="@string.Join("|", o.Products.Select(p => $"{p.ProductTypeId}:{p.ProductType?.Name}"))" /></td>}
+                    <td><a href="/Orders/Details/@o.Id">@o.OrderKey</a></td><td>@o.TypeOfOrder.ToString().ToUpperInvariant()</td><td>@o.Buyer?.Name</td><td>@o.Style</td><td>@o.Season</td><td>@o.BuyerPo</td><td>@o.Color</td>
+                    <td>@string.Join(", ", o.Products.Select(p => p.ProductType?.Name))</td><td>@string.Join(", ", o.Products.Select(p => p.Smv.ToString("0.##")))</td>
+                    <td class="text-end">@Model.Qty[o.Id].ToString("N0")</td><td>@Model.Delivery[o.Id]?.ToString("dd-MM-yyyy")</td>
+                    <td>@(o.Splits.Count == 0 ? Html.Raw("<span class='text-muted'>—</span>") : Html.Raw($"<span class='chip'>{o.Splits.Count} factory</span>"))</td>
+                    <td>@(o.TnaSteps.Count == 0 ? Html.Raw("<span class='text-muted'>—</span>") : Html.Raw($"<span class='chip'>{o.TnaSteps.Count(s => s.Status == LineLoom.Domain.StepStatus.Done)}/{o.TnaSteps.Count}</span>"))</td>
+                </tr>
+            }
+            @if (Model.Page.Total == 0) { <tr><td colspan="14" class="empty">No orders match these filters. @(canEdit ? "Import orders to get started." : "")</td></tr> }
+            </tbody>
+        </table>
+    </div>
+</form>
+<partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />
+
+@* ---------------- Bulk allocate: choose an option, then a single factory or the split dialog *@
+<div class="modal fade" id="baChoose" tabindex="-1" aria-labelledby="baChooseT" aria-hidden="true"><div class="modal-dialog" style="max-width:500px"><div class="modal-content">
+    <div class="modal-header"><h6 class="modal-title" id="baChooseT">Choose one option</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body">
+        <div class="mb-2">Select type of split for the selected order</div>
+        <div role="radiogroup" class="d-flex flex-column gap-1">
+            <label class="ba-opt"><input type="radio" name="baMode" value="single" checked /> <span>Single factory allocation</span><i>✓</i></label>
+            <label class="ba-opt"><input type="radio" name="baMode" value="split" /> <span>Split to multiple factories</span><i>✓</i></label>
+        </div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button type="button" class="btn btn-primary" id="baNext">Next</button></div>
+</div></div></div>
+
+<div class="modal fade" id="baSingle" tabindex="-1" aria-labelledby="baSingleT" aria-hidden="true"><div class="modal-dialog modal-xl modal-dialog-scrollable"><div class="modal-content">
+    <div class="modal-header"><h6 class="modal-title" id="baSingleT">Choose factory to allocate to order(s).</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body">
+        <div class="table-wrap" style="max-height:none"><table class="table table-sm table-hover align-middle mb-0">
+            <thead><tr><th></th><th>Cluster</th><th>Factory name</th><th class="text-end">Operator count</th><th class="text-end">#Sewing lines</th><th>Location</th><th>Allocated product types</th></tr></thead><tbody>
+            @foreach (var fr in Model.FactoryRows)
+            {
+                <tr style="cursor:pointer" data-fac="@fr.Id" data-pts="@string.Join(",", fr.ProductTypeIds)" data-name="@fr.Name">
+                    <td><input type="radio" name="baFactory" value="@fr.Id" class="form-check-input" aria-label="Choose @fr.Name" /></td>
+                    <td>@fr.Cluster</td><td>@fr.Name</td><td class="text-end">@fr.Operators.ToString("N0")</td><td class="text-end">@fr.Lines</td><td>@fr.Location</td>
+                    <td title="@string.Join(", ", fr.ProductTypes)">@(fr.ProductTypes.FirstOrDefault()?.ToUpperInvariant() ?? "—") @if (fr.ProductTypes.Count > 1) { <span class="pill pill-info">+@(fr.ProductTypes.Count - 1)</span> }</td>
+                </tr>
+            }
+            @if (Model.FactoryRows.Count == 0) { <tr><td colspan="7" class="empty">No factories in your scope.</td></tr> }
+            </tbody></table></div>
+        <div class="small text-warning-emphasis mt-2" id="baMiss"></div>
+        <div class="small text-muted mt-1"><span id="baCount"></span> order(s) will be allocated 100% to the chosen factory. Existing allocations and their plans on these orders are replaced.</div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" id="baBack">Back</button><button type="button" class="btn btn-primary" id="baDo" disabled>Bulk Allocate</button></div>
+</div></div></div>
+
+<div class="modal fade" id="baError" tabindex="-1" aria-labelledby="baErrorT" aria-hidden="true"><div class="modal-dialog" style="max-width:480px"><div class="modal-content">
+    <div class="modal-header"><h6 class="modal-title" id="baErrorT">Error</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body"><div>Please allocate the order to a single factory first and then split the allocations from order details page.</div><div class="small text-muted mt-2" id="baNotAlloc"></div></div>
+    <div class="modal-footer"><button type="button" class="btn btn-primary" data-bs-dismiss="modal">Okay</button></div>
+</div></div></div>
+@section Scripts {
+<script src="~/js/split.js" asp-append-version="true"></script>
+<script>
+(() => {
+    const btn = document.getElementById('bulkAllocBtn'); if (!btn) return;
+    // dialogs live at the end of <body>, outside the content area's stacking context, so the backdrop never covers them
+    ['baChoose', 'baSingle', 'baError'].forEach(id => document.body.appendChild(document.getElementById(id)));
+    const M = id => bootstrap.Modal.getOrCreateInstance(document.getElementById(id));
+    // open the next dialog only after the current one has finished closing (Bootstrap ignores show() during another modal's hide)
+    const swap = (from, then) => { document.getElementById(from).addEventListener('hidden.bs.modal', then, { once: true }); M(from).hide(); };
+    const ticked = () => [...document.querySelectorAll('.row-check:checked')];
+    btn.addEventListener('click', () => M('baChoose').show());
+    document.getElementById('baNext').addEventListener('click', () => {
+        const rows = ticked(), mode = document.querySelector('input[name=baMode]:checked').value;
+        swap('baChoose', async () => {
+            if (mode === 'single') { document.getElementById('baCount').textContent = rows.length; check(); M('baSingle').show(); return; }
+            const notAlloc = rows.filter(r => r.dataset.alloc !== '1');
+            if (notAlloc.length) { document.getElementById('baNotAlloc').textContent = 'Not allocated yet: ' + notAlloc.map(r => r.dataset.key).join(', '); M('baError').show(); return; }
+            const res = await fetch('/Orders/SplitData?' + rows.map(r => 'ids=' + r.value).join('&'));
+            if (res.ok) LLSplit.open(await res.json(), { returnUrl: location.pathname + location.search });
+            else alert('Could not load the selected orders. Refresh the page and try again.');
+        });
+    });
+    document.getElementById('baBack').addEventListener('click', () => swap('baSingle', () => M('baChoose').show()));
+    // product types of the ticked orders the chosen factory has not been allocated
+    function check() {
+        const sel = document.querySelector('input[name=baFactory]:checked');
+        document.getElementById('baDo').disabled = !sel;
+        const miss = document.getElementById('baMiss'); miss.textContent = '';
+        if (!sel) return;
+        const tr = sel.closest('tr'), has = new Set(tr.dataset.pts.split(',').filter(Boolean)), names = {};
+        ticked().forEach(r => (r.dataset.pt || '').split('|').filter(Boolean).forEach(x => { const [id, n] = x.split(':'); if (!has.has(id)) names[id] = n; }));
+        const list = Object.values(names);
+        if (list.length) miss.textContent = `${tr.dataset.name} has no allocated product type for: ${list.join(', ')}`;
+    }
+    document.querySelectorAll('#baSingle tr[data-fac]').forEach(tr => tr.addEventListener('click', () => { tr.querySelector('input').checked = true; check(); }));
+    document.getElementById('baDo').addEventListener('click', () => {
+        const f = document.getElementById('bulk'), sel = document.querySelector('input[name=baFactory]:checked');
+        if (!sel) return;
+        const h = document.createElement('input'); h.type = 'hidden'; h.name = 'factoryId'; h.value = sel.value; f.appendChild(h);
+        f.action = '/Orders/BulkAllocate'; f.submit();
+    });
+    document.querySelectorAll('.ba-opt input').forEach(i => i.addEventListener('change', () => document.querySelectorAll('.ba-opt').forEach(l => l.classList.toggle('on', l.querySelector('input').checked))));
+    document.querySelector('.ba-opt input:checked').dispatchEvent(new Event('change'));
+})();
+</script>
+}

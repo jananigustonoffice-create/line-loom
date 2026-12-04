@@ -1,0 +1,18 @@
+@* G-03: items per page 10/20/50/All, page picker, "1 to N of total". Model: (page, pageSize, total, from, to, pages). Keeps current query string filters. *@
+@model (int Page, int PageSize, int Total, int From, int To, int Pages)
+@{
+    string Url(int p, int ps)
+    {
+        var q = Context.Request.Query.Where(k => k.Key != "page" && k.Key != "pageSize").SelectMany(k => k.Value.Select(v => $"{Uri.EscapeDataString(k.Key)}={Uri.EscapeDataString(v ?? "")}")).ToList();
+        q.Add($"page={p}"); q.Add($"pageSize={ps}");
+        return Context.Request.Path + "?" + string.Join("&", q);
+    }
+}
+<div class="pager">
+    <span class="text-muted small">@Model.From to @Model.To of @Model.Total</span>
+    <span class="small">Per page:</span>
+    @foreach (var ps in LineLoom.Infrastructure.PagingExtensions.PageSizes) { <a class="btn btn-sm @(ps == Model.PageSize ? "btn-secondary" : "btn-outline-secondary")" href="@Url(1, ps)" title="@(ps == 0 ? "Show every row on one page" : $"{ps} rows per page")">@(ps == 0 ? "All" : ps.ToString())</a> }
+    <a class="btn btn-sm btn-outline-secondary @(Model.Page <= 1 ? "disabled" : "")" href="@Url(Model.Page - 1, Model.PageSize)">‹</a>
+    <span class="small">Page @Model.Page / @Model.Pages</span>
+    <a class="btn btn-sm btn-outline-secondary @(Model.Page >= Model.Pages ? "disabled" : "")" href="@Url(Model.Page + 1, Model.PageSize)">›</a>
+</div>

@@ -1,0 +1,92 @@
+@model LineLoom.Controllers.EmployeesVm
+@{
+    ViewData["Title"] = "Employee List"; var e = Model.Editing;
+    var me = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+    string Qs(string tab) => $"/Employees?tab={tab}";
+    var exportQs = Context.Request.QueryString.Value?.TrimStart('?') ?? "";
+}
+<ul class="nav nav-tabs mb-3">
+    <li class="nav-item"><a class="nav-link @(Model.Tab != "Archived" ? "active" : "")" href="@Qs("Active")">ACTIVE <span class="pill pill-grey">@Model.ActiveCount</span></a></li>
+    <li class="nav-item"><a class="nav-link @(Model.Tab == "Archived" ? "active" : "")" href="@Qs("Archived")">ARCHIVED <span class="pill pill-grey">@Model.ArchivedCount</span></a></li>
+</ul>
+<div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-2">
+    <form method="get" class="d-flex flex-wrap gap-2">
+        <input type="hidden" name="tab" value="@Model.Tab" />
+        <input name="q" class="form-control form-control-sm" placeholder="Search name, username, emp id" aria-label="Search employees" value="@Model.Q" style="width:230px" />
+        <select name="factory" class="form-select form-select-sm" aria-label="Factory" style="width:170px"><option value="">All factories</option>@foreach (var f in Model.Factories) { <option value="@f.Id" selected="@(f.Id == Model.FactoryFilter)">@f.Name</option> }</select>
+        <select name="team" class="form-select form-select-sm" aria-label="Team" style="width:150px"><option value="">All teams</option>@foreach (var f in Model.Teams) { <option value="@f.Id" selected="@(f.Id == Model.TeamFilter)">@f.Name</option> }</select>
+        <select name="role" class="form-select form-select-sm" aria-label="Role" style="width:160px"><option value="">All roles</option>@foreach (var f in Model.Roles) { <option value="@f.Id" selected="@(f.Id == Model.RoleFilter)">@f.Name</option> }<option value="none" selected="@Model.RoleNotSet">Not set</option></select>
+        <button class="btn btn-sm btn-outline-primary">Apply</button>
+    </form>
+    <div class="d-flex gap-2">
+        <a class="btn btn-sm btn-outline-secondary @(Model.Page.Total == 0 ? "disabled" : "")" href="/Employees/Export?@exportQs">Export</a>
+        <a class="btn btn-sm btn-outline-secondary" href="/Teams">Team listing</a>
+        <a tabindex="0" class="btn btn-sm btn-link" data-bs-toggle="popover" data-bs-trigger="focus" title="Activating a user" data-bs-content="1. Add the employee. 2. Pick a team and a role — they can't sign in until both are set. 3. Give factory access and buyers (no buyers = all). Archive a user to stop them signing in; Restore brings them back.">How do I activate a user?</a>
+        <a class="btn btn-sm btn-primary" href="/Employees?tab=@Model.Tab&create=true">+ Add employee</a>
+    </div>
+</div>
+
+<div class="table-wrap">
+    <table class="table table-hover table-sm mb-0 no-stack">
+        <thead><tr><th>Username</th><th>Name</th><th>Emp ID</th><th>Team</th><th>Role</th><th>Factories</th><th>Buyers</th><th>Email</th><th>Phone</th><th></th></tr></thead>
+        <tbody>
+        @foreach (var u in Model.Page.Items)
+        {
+            var isMe = u.Id.ToString() == me;
+            <tr><td>@u.Username @if (isMe) { <span class="pill pill-info ms-1">you</span> }</td><td>@u.Name</td><td>@(u.EmpId ?? "--")</td><td>@(u.Team?.Name ?? "--")</td><td>@(u.Role?.Name ?? "--")</td>
+                <td>@(u.Factories.Count == 0 ? "--" : string.Join(", ", u.Factories.Select(f => f.Factory?.Code)))</td>
+                <td title="@string.Join(", ", u.Buyers.Select(b => b.Buyer?.Name))">@(u.Buyers.Count == 0 ? "All" : u.Buyers.Count.ToString())</td><td>@(u.Email ?? "--")</td><td>@(u.Phone ?? "--")</td>
+                <td class="text-end text-nowrap">
+                    <a class="btn btn-sm btn-outline-secondary" href="/Employees?tab=@Model.Tab&edit=@u.Id">Edit</a>
+                    @if (u.Status == LineLoom.Domain.UserStatus.Active)
+                    {
+                        <form method="post" action="/Employees/Archive" class="d-inline" data-confirm="Archive @u.Name? They will no longer be able to sign in. You can restore them from the Archived tab.">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@u.Id" />
+                            <button class="btn btn-sm btn-outline-danger" @(isMe ? "disabled title=\"You can't archive yourself\"" : "")>Archive</button></form>
+                    }
+                    else { <form method="post" action="/Employees/Restore" class="d-inline">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@u.Id" /><button class="btn btn-sm btn-outline-success">Restore</button></form> }
+                </td></tr>
+        }
+        @if (Model.Page.Total == 0) { <tr><td colspan="10" class="empty">No employees match.</td></tr> }
+        </tbody>
+    </table>
+</div>
+<partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />
+
+@if (e != null)
+{
+    var isNew = string.IsNullOrEmpty(e.Username);
+    <div class="modal fade" id="userModal" tabindex="-1"><div class="modal-dialog modal-lg"><form method="post" action="/Employees/Save" class="modal-content" id="userForm">
+        @Html.AntiForgeryToken()<input type="hidden" name="id" value="@(isNew ? "" : e.Id.ToString())" />
+        @if (!isNew) { <input type="hidden" name="username" value="@e.Username" /> }
+        <div class="modal-header"><h6 class="modal-title">@(isNew ? "Add employee" : "Edit " + e.Name)</h6><a class="btn-close" href="/Employees?tab=@Model.Tab" aria-label="Close"></a></div>
+        <div class="modal-body">
+            <div class="row g-2">
+                <div class="col-md-4"><label class="form-label small">Username *</label><input @(isNew ? "name=username" : "disabled") class="form-control form-control-sm" value="@e.Username" required maxlength="100" /></div>
+                <div class="col-md-4"><label class="form-label small">Name *</label><input name="name" class="form-control form-control-sm" value="@e.Name" required maxlength="200" /></div>
+                <div class="col-md-4"><label class="form-label small">Emp ID *</label><input name="empId" class="form-control form-control-sm" value="@e.EmpId" required maxlength="50" /></div>
+                <div class="col-md-4"><label class="form-label small">Email</label><input name="email" type="email" class="form-control form-control-sm" value="@e.Email" /></div>
+                <div class="col-md-4"><label class="form-label small">Phone</label><input name="phone" class="form-control form-control-sm" value="@e.Phone" /></div>
+                <div class="col-md-4"><label class="form-label small">@(isNew ? "Password *" : "New password (optional)")</label><input name="password" type="password" minlength="8" class="form-control form-control-sm" autocomplete="new-password" @(isNew ? "required" : "") /></div>
+                <div class="col-md-6"><label class="form-label small">Team</label><select name="teamId" class="form-select form-select-sm" data-act><option value="">--</option>@foreach (var t in Model.Teams) { <option value="@t.Id" selected="@(t.Id == e.TeamId)">@t.Name</option> }</select></div>
+                <div class="col-md-6"><label class="form-label small">Role</label><select name="roleId" class="form-select form-select-sm" data-act><option value="">--</option>@foreach (var t in Model.Roles) { <option value="@t.Id" selected="@(t.Id == e.RoleId)">@t.Name</option> }</select></div>
+            </div>
+            <b class="small d-block mt-3">Factory access</b>
+            <div class="d-flex flex-wrap gap-3">@foreach (var f in Model.Factories) { <label class="d-flex gap-1 small"><input type="checkbox" class="form-check-input" name="factoryIds" value="@f.Id" checked="@e.Factories.Any(x => x.FactoryId == f.Id)" /> @f.Name</label> }</div>
+            <b class="small d-block mt-3">Buyers (empty = all)</b>
+            <div class="d-flex flex-wrap gap-3">@foreach (var f in Model.Buyers) { <label class="d-flex gap-1 small"><input type="checkbox" class="form-check-input" name="buyerIds" value="@f.Id" checked="@e.Buyers.Any(x => x.BuyerId == f.Id)" /> @f.Name</label> }</div>
+            <div class="alert alert-warning small py-2 mt-3 d-none" id="actWarn">Set both a team and a role to activate this employee (they can't sign in until then).</div>
+        </div>
+        <div class="modal-footer"><a class="btn btn-outline-secondary" href="/Employees?tab=@Model.Tab">Cancel</a><button class="btn btn-primary">Save</button></div>
+    </form></div></div>
+}
+@section Scripts {
+<script>
+    document.querySelectorAll('[data-bs-toggle="popover"]').forEach(e => new bootstrap.Popover(e));
+    (() => {
+        const m = document.getElementById('userModal'); if (!m) return;
+        new bootstrap.Modal(m, { backdrop: 'static' }).show();
+        const sels = [...m.querySelectorAll('[data-act]')], warn = () => document.getElementById('actWarn').classList.toggle('d-none', sels.every(s => s.value));
+        sels.forEach(s => s.onchange = warn); warn();
+    })();
+</script>
+}

@@ -1,0 +1,213 @@
+@model LineLoom.Controllers.OrderBookMasterVm
+@using LineLoom.Controllers
+@using LineLoom.Domain
+@{
+    var b = OrderBookMasterController.Path;
+    var back = $"{b}?kind={Model.Kind}";
+    var label = OrderBookMasterController.Label(Model.Kind);
+    var fields = OrderBookMasterController.Fields(Model.Kind);
+    ViewData["Title"] = "Order Book Master";
+    var e = Model.Editing;
+    var inv = System.Globalization.CultureInfo.InvariantCulture;
+    var cols = fields.Length + 4;
+    // "SL orders" / "International orders" link: that order book filtered on this value
+    string LinesUrl(string slug, string name) => $"/OrderBook/{slug}?Tab=All&" + Model.Kind switch
+    {
+        ObMasterKind.Location => "Location=", ObMasterKind.Factory => "Factory=", ObMasterKind.Segment => "Segment=", ObMasterKind.MainCategory => "Category=", _ => "Q=",
+    } + Uri.EscapeDataString(name);
+}
+@{
+    // the master is shared by both books: the tabs lead back to the book the person came from
+    var cameFrom = Context.Request.Headers.Referer.ToString();
+    var remembered = Context.Request.Cookies["obBook"];
+    var backRegion = cameFrom.Contains("/International", StringComparison.OrdinalIgnoreCase) ? OrderBookRegion.International
+        : cameFrom.Contains("/SL", StringComparison.OrdinalIgnoreCase) ? OrderBookRegion.SL
+        : remembered == "International" ? OrderBookRegion.International : OrderBookRegion.SL;
+    Context.Response.Cookies.Append("obBook", backRegion.ToString(), new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Lax });
+}
+<div class="d-flex align-items-center mb-2">
+    <a class="btn btn-sm btn-outline-primary" href="/OrderBook/@OrderBookRules.Slug(backRegion)">‹ Back to @OrderBookRules.Title(backRegion)</a>
+</div>
+<partial name="~/Views/OrderBook/_BookNav.cshtml" model="@((backRegion, "master"))" />
+
+<div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <span class="small text-muted">One master for the SL and MM order books. Choosing a model or category on a new order fills in its SMV, quality and categories (each book uses its own SMV); a location gives the order its factory.</span>
+</div>
+
+<ul class="nav nav-tabs mb-2">
+    @foreach (var k in Enum.GetValues<ObMasterKind>())
+    {
+        <li class="nav-item"><a class="nav-link @(k == Model.Kind ? "active" : "")" href="@b?kind=@k">@OrderBookMasterController.Label(k) <span class="pill pill-grey">@Model.Counts.GetValueOrDefault(k)</span></a></li>
+    }
+</ul>
+
+@if (Model.CanEdit && Model.MissingFromLines > 0)
+{
+    <div class="alert alert-info py-2 small d-flex flex-wrap align-items-center gap-2">
+        <span>@Model.MissingFromLines @label.ToLower() value(s) used by orders are not in the master yet.</span>
+        <form method="post" action="@b/Load" class="d-inline">@Html.AntiForgeryToken()<input type="hidden" name="kind" value="@Model.Kind" />
+            <button class="btn btn-sm btn-primary">Fill master from orders</button></form>
+        <span class="text-muted">Adds the missing Models, Categories, Main Categories, Factories, Locations and Segments with the values of their latest order.</span>
+    </div>
+}
+
+<div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-2">
+    <form method="get" class="d-flex flex-wrap gap-2 align-items-center" data-autosubmit>
+        <input type="hidden" name="kind" value="@Model.Kind" />
+        <input type="search" name="q" class="form-control form-control-sm" placeholder="Search @label" aria-label="Search master" value="@Model.Q" style="width:240px" />
+        <div class="form-check form-check-inline small mb-0"><input class="form-check-input" type="checkbox" name="inactive" value="true" id="obInact" checked="@Model.ShowInactive" /><label class="form-check-label" for="obInact">Show inactive</label></div>
+        @if (!string.IsNullOrEmpty(Model.Q) || Model.ShowInactive) { <a class="btn btn-sm btn-link" href="@back">Clear</a> }
+    </form>
+    <div class="d-flex gap-2">
+        <a class="btn btn-sm btn-outline-secondary" href="@b/Export?kind=@Model.Kind">Export</a>
+        @if (Model.CanEdit)
+        {
+            <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#obBulk">Paste from Excel</button>
+            <a class="btn btn-sm btn-primary" href="@back&add=true">+ Add @label</a>
+        }
+    </div>
+</div>
+
+<div class="ob-table" style="max-height:max(420px, calc(100vh - 290px))">
+    <table class="table table-hover table-sm align-middle mb-0">
+        <thead><tr>
+            @foreach (var h in fields) { <th>@h</th> }
+            <th>Notes</th><th class="calc text-end">SL orders</th><th class="calc text-end">MM orders</th><th></th>
+        </tr></thead>
+        <tbody>
+        @foreach (var m in Model.Page.Items)
+        {
+            var usedSl = Model.UsageSl.GetValueOrDefault(m.Name);
+            var usedIntl = Model.UsageIntl.GetValueOrDefault(m.Name);
+            var used = usedSl + usedIntl;
+            <tr class="@(m.Active ? "" : "text-muted")">
+                <td><b>@m.Name</b>@if (!m.Active) { <span class="ob-st ms-1">inactive</span> }</td>
+                @switch (Model.Kind)
+                {
+                    case ObMasterKind.Model:
+                        <td>@m.Quality</td><td class="text-end">@m.Smv?.ToString("0.####", inv)</td><td class="text-end">@m.SmvIntl?.ToString("0.####", inv)</td><td>@m.MainCategory</td><td>@m.Category</td>
+                        <td class="text-end">@m.CategoryNumber</td>
+                        break;
+                    case ObMasterKind.Category:
+                        <td>@m.MainCategory</td>
+                        <td class="text-end">@m.CategoryNumber</td>
+                        break;
+                    case ObMasterKind.MainCategory:
+                        <td class="text-end">@m.LeadDays</td>
+                        break;
+                    case ObMasterKind.Factory:
+                        <td>@m.Place</td>
+                        break;
+                    case ObMasterKind.Location:
+                        <td>@(m.Factory ?? OrderBookRules.FactoryOf(m.Name))</td>
+                        break;
+                }
+                <td class="ob-cmt" title="@m.Notes">@m.Notes</td>
+                <td class="calc text-end">@if (usedSl > 0) { <a href="@LinesUrl("SL", m.Name)">@usedSl.ToString("N0", inv)</a> } else { <span class="text-muted">0</span> }</td>
+                <td class="calc text-end">@if (usedIntl > 0) { <a href="@LinesUrl("International", m.Name)">@usedIntl.ToString("N0", inv)</a> } else { <span class="text-muted">0</span> }</td>
+                <td class="text-end text-nowrap">
+                    @if (Model.CanEdit)
+                    {
+                        <a class="btn btn-sm btn-outline-secondary" href="@back&edit=@m.Id">Edit</a>
+                        <form method="post" action="@b/Delete" class="d-inline" data-confirm="Delete @label '@m.Name' from the master?@(used > 0 ? $" The {used} orders that use it keep their values." : "")">
+                            @Html.AntiForgeryToken()<input type="hidden" name="kind" value="@Model.Kind" /><input type="hidden" name="id" value="@m.Id" />
+                            <button class="btn btn-sm btn-outline-danger">Delete</button></form>
+                    }
+                </td>
+            </tr>
+        }
+        @if (Model.Page.Total == 0)
+        {
+            <tr><td colspan="@cols" class="empty">@(string.IsNullOrEmpty(Model.Q) ? $"No {label.ToLower()} in the master yet." : "Nothing matches.")
+                @if (Model.CanEdit && string.IsNullOrEmpty(Model.Q)) { <span> <a href="@back&add=true">Add one</a> or paste a list from Excel.</span> }</td></tr>
+        }
+        </tbody>
+    </table>
+</div>
+<partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />
+
+@if (Model.CanEdit && e != null)
+{
+    var isNew = e.Id == Guid.Empty;
+    <div class="modal fade" id="obMasterModal" tabindex="-1"><div class="modal-dialog" style="max-width:520px"><form method="post" action="@b/Save" class="modal-content">
+        @Html.AntiForgeryToken()<input type="hidden" name="kind" value="@Model.Kind" /><input type="hidden" name="id" value="@(isNew ? "" : e.Id.ToString())" />
+        <div class="modal-header"><h6 class="modal-title">@(isNew ? "Add" : "Edit") @label</h6><a class="btn-close" href="@back" aria-label="Close"></a></div>
+        <div class="modal-body">
+            @if (Model.Errors.Count > 0) { <div class="alert alert-danger py-2 small"><ul class="mb-0 ps-3">@foreach (var er in Model.Errors) { <li>@er</li> }</ul></div> }
+            <div class="row g-2">
+                <div class="col-12"><label class="form-label small">@fields[0] *</label><input name="name" class="form-control form-control-sm" value="@e.Name" required maxlength="80" autofocus /></div>
+                @if (Model.Kind == ObMasterKind.Model)
+                {
+                    <div class="col-6"><label class="form-label small">@fields[1]</label><input name="quality" class="form-control form-control-sm" value="@e.Quality" maxlength="60" /></div>
+                    <div class="col-6"><label class="form-label small">SMV (SL)</label><input type="number" step="0.0001" min="0" name="smv" class="form-control form-control-sm" value="@e.Smv?.ToString("0.####", inv)" /></div>
+                    <div class="col-6"><label class="form-label small">S.M.V (MM)</label><input type="number" step="0.0001" min="0" name="smvIntl" class="form-control form-control-sm" value="@e.SmvIntl?.ToString("0.####", inv)" /></div>
+                    <div class="col-6"><label class="form-label small">Main Category</label><input name="mainCategory" list="obMmain" class="form-control form-control-sm" value="@e.MainCategory" maxlength="80" /></div>
+                    <div class="col-6"><label class="form-label small">Category</label><input name="category" list="obMcat" class="form-control form-control-sm" value="@e.Category" maxlength="80" /></div>
+                    <div class="col-6"><label class="form-label small">Catogery Number</label><input type="number" min="0" name="categoryNumber" class="form-control form-control-sm" value="@e.CategoryNumber" /></div>
+                    <div class="col-12 small text-muted">A new SL order takes the SL SMV, a new MM order the MM one (or the other when one is blank).</div>
+                }
+                else if (Model.Kind == ObMasterKind.Category)
+                {
+                    <div class="col-6"><label class="form-label small">Main Category</label><input name="mainCategory" list="obMmain" class="form-control form-control-sm" value="@e.MainCategory" maxlength="80" /></div>
+                    <div class="col-6"><label class="form-label small">Catogery Number</label><input type="number" min="0" name="categoryNumber" class="form-control form-control-sm" value="@e.CategoryNumber" /></div>
+                }
+                else if (Model.Kind == ObMasterKind.MainCategory)
+                {
+                    <div class="col-6"><label class="form-label small">@fields[1] (days)</label><input type="number" min="0" name="leadDays" class="form-control form-control-sm" value="@e.LeadDays" /></div>
+                    <div class="col-12 small text-muted">Filled in as the lead time of a new order with this main category. Leave blank to use the book's default (SL @OrderBookRules.DefaultLeadDays(OrderBookRegion.SL) days, International @OrderBookRules.DefaultLeadDays(OrderBookRegion.International) days).</div>
+                }
+                else if (Model.Kind == ObMasterKind.Factory)
+                {
+                    <div class="col-12"><label class="form-label small">Place</label><input name="place" class="form-control form-control-sm" value="@e.Place" maxlength="120" placeholder="e.g. AVISSAWELLA" /></div>
+                }
+                else if (Model.Kind == ObMasterKind.Location)
+                {
+                    <div class="col-6"><label class="form-label small">Factory</label><input name="factory" list="obMfac" class="form-control form-control-sm" value="@e.Factory" maxlength="60" /></div>
+                    <div class="col-12 small text-muted">Leave blank to use the first part of the location, e.g. "CON 3" → CON. Orders on this location get this factory.</div>
+                }
+                else
+                {
+                    <div class="col-12 small text-muted">The book within SL / MM: Main, Repair Kits, Rainwear, Winter, BD…</div>
+                }
+                <div class="col-12"><label class="form-label small">Notes</label><input name="notes" class="form-control form-control-sm" value="@e.Notes" maxlength="200" /></div>
+                <div class="col-12"><input type="hidden" name="active" value="false" />
+                    <div class="form-check"><input class="form-check-input" type="checkbox" name="active" value="true" id="obMact" checked="@e.Active" /><label class="form-check-label small" for="obMact">Active (shown in the pick lists)</label></div></div>
+            </div>
+            @if (Model.Kind == ObMasterKind.Model) { <div class="small text-muted mt-2">Changing a model here does not change existing orders; it is used for new orders.</div> }
+        </div>
+        <div class="modal-footer"><a class="btn btn-outline-secondary" href="@back">Cancel</a><button class="btn btn-primary">Save</button></div>
+    </form></div></div>
+}
+@if (Model.CanEdit)
+{
+    <div class="modal fade" id="obBulk" tabindex="-1"><div class="modal-dialog" style="max-width:640px"><form method="post" action="@b/Bulk" class="modal-content">
+        @Html.AntiForgeryToken()<input type="hidden" name="kind" value="@Model.Kind" />
+        <div class="modal-header"><h6 class="modal-title">Paste @label list from Excel</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+        <div class="modal-body">
+            <div class="small text-muted mb-2">Copy these columns from Excel, in this order, and paste below. A heading row is skipped; names already in the master are updated.</div>
+            <div class="mb-2">@foreach (var h in fields) { <span class="ob-st">@h</span> }</div>
+            <textarea name="text" id="obBulkText" class="form-control font-monospace" style="min-height:180px"></textarea>
+            <div class="small mt-2" id="obBulkInfo"></div>
+        </div>
+        <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="obBulkGo" disabled>Add</button></div>
+    </form></div></div>
+}
+<datalist id="obMmain">@foreach (var s in Model.MainCategories) { <option value="@s"></option> }</datalist>
+<datalist id="obMfac">@foreach (var s in Model.Factories) { <option value="@s"></option> }</datalist>
+<datalist id="obMcat">@foreach (var s in Model.Categories) { <option value="@s"></option> }</datalist>
+
+@section Scripts {
+<script>
+(() => {
+    const m = document.getElementById('obMasterModal'); if (m) new bootstrap.Modal(m, { backdrop: 'static' }).show();
+    const t = document.getElementById('obBulkText'); if (!t) return;
+    const first = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(fields[0].ToLowerInvariant()));
+    t.addEventListener('input', () => {
+        const rows = t.value.split(/\r?\n/).map(l => l.split(l.includes('\t') ? '\t' : ',')[0].trim()).filter(n => n && n.toLowerCase() !== first);
+        const go = document.getElementById('obBulkGo');
+        document.getElementById('obBulkInfo').textContent = rows.length ? `${rows.length} row(s) ready` : '';
+        go.disabled = !rows.length; go.textContent = rows.length ? `Add / update ${rows.length}` : 'Add';
+    });
+})();
+</script>
+}

@@ -1,0 +1,104 @@
+@model LineLoom.Controllers.OrderBookSummaryVm
+@using LineLoom.Domain
+@using LineLoom.Controllers
+@{
+    ViewData["Title"] = OrderBookRules.Title(Model.Region) + " — summary";
+    var b = "/OrderBook/" + OrderBookRules.Slug(Model.Region);
+    var hasFob = Model.ByMonth.Any(r => r.Fob > 0);
+    var segQs = string.IsNullOrEmpty(Model.Segment) ? "" : "&Segment=" + Uri.EscapeDataString(Model.Segment);
+}
+<partial name="_BookNav" model="@((Model.Region, "summary"))" />
+<form method="get" class="toolbar">
+    <select name="year" class="form-select form-select-sm" onchange="this.form.submit()">@foreach (var y in Model.Years) { <option value="@y" selected="@(y == Model.Year)">@y</option> }</select>
+    <select name="segment" class="form-select form-select-sm" onchange="this.form.submit()"><option value="">All segments</option>@foreach (var s in Model.Segments) { <option selected="@(Model.Segment == s)">@s</option> }</select>
+    <span class="small text-muted">By required date, cancelled orders excluded · @Model.Cancelled cancelled · <a href="@b?Tab=Open&Year=@Model.Year&Backlog=true@(segQs)">@Model.Backlog in backlog</a></span>
+</form>
+
+@{
+    var mq = Model.ByMonth.Sum(r => r.Qty); var mp = Model.ByMonth.Sum(r => r.Produced); var ms = Model.ByMonth.Sum(r => r.Shipped);
+    int P(int a, int d) => d <= 0 ? 0 : (int)Math.Min(100, Math.Round(100.0 * a / d));
+    var maxQ = Math.Max(1, Model.ByMonth.Max(r => r.Qty));
+    string H(int v) => (100.0 * v / maxQ).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+    static string K(decimal v) => Math.Abs(v) >= 1_000_000 ? (v / 1_000_000).ToString("0.##") + "M" : Math.Abs(v) >= 10_000 ? (v / 1000).ToString("0.#") + "K" : v.ToString("N0");
+}
+<div class="ob-kpis">
+    <div class="ob-kpi" style="--d:#3b82f6;--d2:#6366f1"><div class="k"><i style="--d:#3b82f6"></i>Ordered @Model.Year</div><div class="v">@K(mq)</div><div class="s">@Model.ByMonth.Sum(r => r.Lines).ToString("N0") orders · @K(Model.ByMonth.Sum(r => r.Minutes)) min</div></div>
+    <div class="ob-kpi" style="--d:#14b8a6;--d2:#10b981"><div class="k"><i style="--d:#14b8a6"></i>Produced</div><div class="v">@P(mp, mq) %</div><div class="ob-bar" style="--p:@P(mp, mq)%;--c:#14b8a6"><b></b></div><div class="s">@K(mp) of @K(mq) pcs</div></div>
+    <div class="ob-kpi" style="--d:#22c55e;--d2:#16a34a"><div class="k"><i style="--d:#22c55e"></i>Shipped</div><div class="v">@P(ms, mq) %</div><div class="ob-bar" style="--p:@P(ms, mq)%;--c:#22c55e"><b></b></div><div class="s">@K(ms) pcs · @K(Model.ByMonth.Sum(r => r.Balance)) to ship</div></div>
+    <a class="ob-kpi" style="--d:#e11d48;--d2:#ec4899" href="@b?Tab=Open&Year=@Model.Year&Backlog=true@(segQs)"><div class="k"><i style="--d:#e11d48"></i>In backlog</div><div class="v">@Model.Backlog.ToString("N0")</div><div class="s">overdue orders · click to open</div></a>
+    <div class="ob-kpi" style="--d:#64748b;--d2:#94a3b8"><div class="k"><i style="--d:#64748b"></i>Cancelled</div><div class="v">@Model.Cancelled.ToString("N0")</div><div class="s">orders excluded from totals@(Model.PartCancelledPcs > 0 ? $" · {Model.PartCancelledPcs:N0} pcs part-cancelled" : "")</div></div>
+</div>
+
+<partial name="_SummaryInsights" model="Model" />
+
+<div class="card-lite mb-3">
+    <div class="d-flex flex-wrap align-items-baseline gap-3"><h6 class="mb-0">Ordered vs produced vs shipped, by required month</h6>
+        <span class="ob-legend"><i style="background:#cbd5e1"></i>Ordered <i style="background:#3b82f6"></i>Produced <i style="background:#14b8a6"></i>Shipped</span></div>
+    <div class="ob-cols" role="img" aria-label="Pieces ordered, produced and shipped per required month; the table below has the same figures">
+        @foreach (var r in Model.ByMonth)
+        {
+            var href = r.Lines > 0 ? $"{b}?Tab=All&Month={DateTime.ParseExact(r.Key, "MMM yyyy", System.Globalization.CultureInfo.InvariantCulture):yyyy-MM}{segQs}" : null;
+            <a class="ob-col @(r.Lines == 0 ? "off" : "")" href="@(href ?? "#")" title="@r.Key: @r.Qty.ToString("N0") ordered · @r.Produced.ToString("N0") produced (@P(r.Produced, r.Qty) %) · @r.Shipped.ToString("N0") shipped (@P(r.Shipped, r.Qty) %)">
+                <span class="ob-bars"><b style="height:@H(r.Qty)%;background:#cbd5e1"></b><b style="height:@H(r.Produced)%;background:#3b82f6"></b><b style="height:@H(r.Shipped)%;background:#14b8a6"></b></span>
+                <em>@r.Key.Substring(0, 3)</em>
+            </a>
+        }
+    </div>
+</div>
+
+@{
+    void Table(string title, string keyHead, List<SummaryRow> rows, Func<SummaryRow, string?> link)
+    {
+        var tot = new SummaryRow("Total", rows.Sum(r => r.Lines), rows.Sum(r => r.Qty), rows.Sum(r => r.Minutes), rows.Sum(r => r.Produced), rows.Sum(r => r.ToBeSewn), rows.Sum(r => r.Shipped), rows.Sum(r => r.Balance), rows.Sum(r => r.Fob));
+        <div class="card-lite mb-3">
+            <h6>@title</h6>
+            <div class="table-wrap"><table class="table table-sm table-hover mb-0 ob-sum">
+                <thead><tr><th>@keyHead</th><th class="text-end">Orders</th><th class="text-end">Qty</th><th class="text-end">Minutes</th><th class="text-end">Produced</th><th class="text-end">To be sew</th><th class="text-end">Shipped</th><th class="text-end">Balance to ship</th><th style="width:140px">Shipped %</th>@if (hasFob) {<th class="text-end">FOB value</th>}</tr></thead>
+                <tbody>
+                @foreach (var r in rows.Append(tot))
+                {
+                    var pct = r.Qty == 0 ? 0 : (int)Math.Round(100.0 * r.Shipped / r.Qty);
+                    var href = r == tot ? null : link(r);
+                    <tr class="@(r == tot ? "fw-bold ob-total" : "") @(r.Lines == 0 && r != tot ? "text-muted" : "")">
+                        <td>@if (href != null && r.Lines > 0) { <a href="@href">@r.Key</a> } else { @r.Key }</td>
+                        <td class="text-end">@r.Lines.ToString("N0")</td><td class="text-end">@r.Qty.ToString("N0")</td><td class="text-end">@r.Minutes.ToString("N0")</td>
+                        <td class="text-end">@r.Produced.ToString("N0")</td><td class="text-end">@r.ToBeSewn.ToString("N0")</td><td class="text-end">@r.Shipped.ToString("N0")</td><td class="text-end">@r.Balance.ToString("N0")</td>
+                        <td>@if (r.Qty > 0) { <div class="ob-meter" title="@pct % shipped"><i style="width:@pct%"></i><span>@pct %</span></div> }</td>
+                        @if (hasFob) {<td class="text-end">@r.Fob.ToString("N0")</td>}
+                    </tr>
+                }
+                </tbody>
+            </table></div>
+        </div>
+    }
+}
+@{ Table("Order book by required month", "Req month", Model.ByMonth, r => $"{b}?Tab=All&Month={DateTime.ParseExact(r.Key, "MMM yyyy", System.Globalization.CultureInfo.InvariantCulture):yyyy-MM}{segQs}"); }
+<div class="row g-3">
+    <div class="col-12">@{ Table("By main category", "Main category", Model.ByCategory, r => r.Key == "(none)" ? null : $"{b}?Tab=All&Year={Model.Year}&Category={Uri.EscapeDataString(r.Key)}{segQs}"); }</div>
+    <div class="col-12">@{ Table("By factory", "Factory", Model.ByFactory, r => r.Key == "(no location)" ? null : $"{b}?Tab=All&Year={Model.Year}&Factory={Uri.EscapeDataString(r.Key)}{segQs}"); }</div>
+</div>
+<div class="card-lite mb-3">
+    <h6>Pieces sewn per calendar month (@Model.Year)</h6>
+    <div class="table-wrap"><table class="table table-sm mb-0 ob-sum">
+        <thead><tr><th>Month</th>@foreach (var p in Model.Produced) { <th class="text-end">@p.Month.ToString("MMM")</th> }<th class="text-end">Total</th></tr></thead>
+        <tbody>
+            <tr><td>Pieces</td>@foreach (var p in Model.Produced) { <td class="text-end">@(p.Pcs == 0 ? "–" : p.Pcs.ToString("N0"))</td> }<td class="text-end fw-bold">@Model.Produced.Sum(p => p.Pcs).ToString("N0")</td></tr>
+            <tr><td>Minutes</td>@foreach (var p in Model.Produced) { <td class="text-end">@(p.Minutes == 0 ? "–" : p.Minutes.ToString("N0"))</td> }<td class="text-end fw-bold">@Model.Produced.Sum(p => p.Minutes).ToString("N0")</td></tr>
+        </tbody>
+    </table></div>
+</div>
+
+@section Scripts {
+<script>
+(() => {
+    // numbers on the cards count up once when the page opens (skipped for reduced motion)
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    document.querySelectorAll('[data-n]').forEach(el => {
+        const to = +el.dataset.n; if (!to || to < 2) return;
+        const t0 = performance.now(), dur = 800;
+        const tick = now => { const p = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - p, 3); el.textContent = Math.round(to * e).toLocaleString(); if (p < 1) requestAnimationFrame(tick); };
+        el.textContent = '0'; requestAnimationFrame(tick);
+    });
+})();
+</script>
+}

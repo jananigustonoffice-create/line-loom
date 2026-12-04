@@ -1,0 +1,21 @@
+@model LineLoom.Controllers.AuditVm
+@{ ViewData["Title"] = "Audit Log"; var now = DateTime.UtcNow;
+   string Rel(DateTime at) { var d = now - at; return d.TotalMinutes < 1 ? "just now" : d.TotalHours < 1 ? $"{(int)d.TotalMinutes} min ago" : d.TotalDays < 1 ? $"{(int)d.TotalHours} h ago" : $"{(int)d.TotalDays} d ago"; } }
+<form method="get" class="toolbar">
+    <select name="actionType" class="form-select form-select-sm"><option value="">Action type</option>@foreach (var a in Model.ActionTypes) { <option selected="@(Model.ActionType == a)">@a</option> }</select>
+    <input name="order" class="form-control form-control-sm" placeholder="Order ID" value="@Model.Order" />
+    <input name="user" class="form-control form-control-sm" placeholder="User" value="@Model.User" />
+    <input type="date" name="from" class="form-control form-control-sm" value="@Model.From?.ToString("yyyy-MM-dd")" /><input type="date" name="to" class="form-control form-control-sm" value="@Model.To?.ToString("yyyy-MM-dd")" />
+    <button class="btn btn-sm btn-outline-primary">Apply</button><a class="btn btn-sm btn-link" href="/Audit">Clear</a>
+</form>
+<div class="table-wrap"><table class="table table-sm table-hover mb-0">
+    <thead><tr><th>Time</th><th>Order ID</th><th>User / role</th><th>Action</th><th>Impact</th><th>Type</th><th>Device</th></tr></thead><tbody>
+    @foreach (var a in Model.Page.Items)
+    {
+        <tr><td class="text-nowrap">@TimeZoneInfo.ConvertTimeFromUtc(a.At, TimeZoneInfo.Local).ToString("dd-MM-yyyy HH:mm:ss")<div class="small text-muted">@Rel(a.At)</div></td>
+            <td>@a.OrderKey</td><td>@a.UserName <span class="small text-muted">@a.Role</span></td><td>@a.Action</td><td>@a.Impact</td><td><span class="chip">@a.ActionType</span></td>
+            <td class="small text-muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="@a.Device">@a.Device</td></tr>
+    }
+    @if (Model.Page.Total == 0) { <tr><td colspan="7" class="empty">No audit records match.</td></tr> }
+    </tbody></table></div>
+<partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />

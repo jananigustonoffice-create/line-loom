@@ -1,0 +1,86 @@
+@model LineLoom.Controllers.SahReportVm
+@using LineLoom.Domain
+@using LineLoom.Services
+@{
+    ViewData["Title"] = "SAH report upload — " + OrderBookRules.Title(Model.Region);
+    var b = "/OrderBook/" + OrderBookRules.Slug(Model.Region);
+    var month = Model.Month.ToString("yyyy-MM");
+    var labels = new Dictionary<SahState, (string Text, string Css)>
+    {
+        [SahState.Ready] = ("Ready", "bg-success"),
+        [SahState.Over] = ("More than order qty", "bg-warning text-dark"),
+        [SahState.Same] = ("Already entered", "bg-secondary"),
+        [SahState.StyleDiffers] = ("Style differs", "bg-danger"),
+        [SahState.NotFound] = ("PO not in this book", "bg-danger"),
+    };
+}
+<partial name="~/Views/OrderBook/_BookNav.cshtml" model="@((Model.Region, "sah"))" />
+
+@if (Model.Error != null) { <div class="alert alert-danger">@Model.Error</div> }
+
+<div class="card-lite mb-2">
+    <form method="post" action="@b/Sah" enctype="multipart/form-data" class="d-flex flex-wrap align-items-end gap-3">
+        @Html.AntiForgeryToken()
+        <label class="small">Sewing month<input type="month" name="month" value="@month" class="form-control form-control-sm" required /></label>
+        <label class="small">Monthly SAH report (.xlsx)<input type="file" name="file" accept=".xlsx" class="form-control form-control-sm" required /></label>
+        <button class="btn btn-sm btn-primary">Upload and match by PO</button>
+        <span class="small text-muted">Reads the tab named after the month (STYLE, ORDER, PCS). Nothing is saved until you apply.</span>
+    </form>
+</div>
+
+@if (Model.File != null)
+{
+    var all = Model.Matches;
+    var comps = Model.File.Rows.Sum(r => r.Components);
+    <div class="d-flex flex-wrap gap-3 mb-2 small">
+        <b>@(Model.File.Title == "" ? Model.File.Sheet : Model.File.Title)</b>
+        <span>Report: <b>@all.Sum(x => x.Line.Pcs).ToString("N0")</b> pcs</span>
+        @foreach (var s in labels)
+        {
+            var g = all.Where(x => x.State == s.Key).ToList();
+            <span><span class="badge @s.Value.Css">@s.Value.Text</span> @g.Count PO · @g.Sum(x => x.Line.Pcs).ToString("N0") pcs</span>
+        }
+        @if (comps > 0) { <span class="text-muted">Comp. column (@comps.ToString("N0")) is not added to sewing qty.</span> }
+    </div>
+
+    <form method="post" action="@b/Sah/Apply">
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="token" value="@Model.Token" />
+        <input type="hidden" name="month" value="@month" />
+        <div class="d-flex gap-2 mb-2">
+            <button class="btn btn-sm btn-primary">Apply ticked to @Model.Month.ToString("MMMM yyyy") sewing qty</button>
+            <a class="btn btn-sm btn-outline-secondary" href="@b/Production?pm=@month">Open Production &amp; shipping update</a>
+        </div>
+        <div class="table-wrap">
+            <table class="table table-sm table-hover align-middle">
+                <thead>
+                    <tr>
+                        <th><input type="checkbox" class="form-check-input" checked aria-label="Tick all" onchange="this.closest('table').querySelectorAll('tbody input[name=sel]').forEach(c => c.checked = this.checked)" /></th>
+                        <th>PO</th><th>Style</th><th>Factory</th><th>Line</th><th class="text-end">Report PCS</th>
+                        <th>Order book line (colour · order qty: now → new)</th><th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var x in all.OrderByDescending(x => x.State is SahState.NotFound or SahState.StyleDiffers).ThenByDescending(x => x.State == SahState.Over))
+                    {
+                        <tr>
+                            <td>@if (x.State is SahState.Ready or SahState.Over) { <input type="checkbox" class="form-check-input" name="sel" value="@x.Key" checked="@(x.State == SahState.Ready)" /> }</td>
+                            <td>@x.Line.Po</td>
+                            <td>@x.Line.Style</td>
+                            <td class="small">@x.Line.Factories</td>
+                            <td class="small">@x.Line.Lines</td>
+                            <td class="text-end">@x.Line.Pcs.ToString("N0")</td>
+                            <td class="small">
+                                @foreach (var a in x.Allocations)
+                                {
+                                    <div>@(a.Entry.Colour ?? "—") · @a.Entry.Qty.ToString("N0"): @a.Current.ToString("N0") → <b>@a.New.ToString("N0")</b></div>
+                                }
+                            </td>
+                            <td><span class="badge @labels[x.State].Css">@labels[x.State].Text</span></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </form>
+}

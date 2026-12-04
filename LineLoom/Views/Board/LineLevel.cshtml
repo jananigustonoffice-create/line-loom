@@ -1,0 +1,73 @@
+@{ ViewData["Title"] = "Line Level Board"; }
+<div id="board" data-can-edit="@(ViewBag.CanEdit == true ? "true" : "false")">
+    <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between no-print mb-2" id="bd-toolbar">
+        <div class="d-flex align-items-center gap-1 small text-muted" id="bd-pager">
+            Lines per page <select class="form-select form-select-sm" id="pgSize" style="width:72px"><option>20</option><option>50</option><option>100</option></select>
+            <button class="btn btn-sm btn-outline-secondary" id="pgPrev" aria-label="Previous page">‹</button><span id="pgTxt"></span><button class="btn btn-sm btn-outline-secondary" id="pgNext" aria-label="Next page">›</button>
+            <span id="pgLines"></span>
+        </div>
+        <div class="d-flex flex-wrap gap-1 align-items-center">
+            <div class="dropdown">
+                <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" id="facBtn" aria-label="Factories">All factories</button>
+                <div class="dropdown-menu p-2" id="facMenu" style="min-width:240px"></div>
+            </div>
+            <button class="btn btn-sm btn-outline-secondary" id="exportBtn" title="Export to Excel" aria-label="Export to Excel">⇪ Export</button>
+            <button class="btn btn-sm btn-outline-secondary" id="tasksBtn" title="Task manager" aria-label="Task manager">☰ Tasks</button>
+            <button class="btn btn-sm btn-outline-secondary" onclick="window.print()" title="Print" aria-label="Print">⎙ Print</button>
+            <button class="btn btn-sm btn-outline-secondary" id="filterBtn" title="Filter" aria-label="Filter">⛛ Filter</button>
+            <button class="btn btn-sm btn-link d-none" id="filterClear">Clear</button>
+            <button class="btn btn-sm btn-outline-secondary" id="searchBtn" title="Search" aria-label="Search">🔍 Search</button>
+            <div class="dropdown">
+                <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="dropdown" title="More actions" aria-label="More actions">⋮</button>
+                <div class="dropdown-menu dropdown-menu-end p-1" style="min-width:260px">
+                    <button class="dropdown-item" id="syncBtn"><b>Sync</b><div class="small text-muted">Refresh time: <span id="syncTime">--</span></div></button>
+                    <button class="dropdown-item" id="recalBtn"><b>Recalibrate on actuals</b><div class="small text-muted">Refresh time: <span id="recalTime">--</span></div></button>
+                </div>
+            </div>
+            <div class="dropdown">
+                <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" id="lblBtn" aria-label="Strip label">Label: Order</button>
+                <div class="dropdown-menu p-2" id="lblMenu" style="min-width:220px"></div>
+            </div>
+            <select class="form-select form-select-sm" id="tlView" aria-label="Timeline view" style="width:110px"><option>Daily</option><option selected>Weekly</option><option>Monthly</option></select>
+            <div class="position-relative">
+                <button class="btn btn-sm btn-outline-secondary" id="legendBtn" title="Legend" aria-label="Legend">ⓘ</button>
+                <div class="bd-pop d-none" id="legendPop" style="width:300px"></div>
+            </div>
+            <button class="btn btn-sm btn-primary" id="panelBtn">Order list</button>
+        </div>
+    </div>
+    <div class="card-lite no-print d-none p-2 mb-2" id="searchPanel">
+        <div class="d-flex gap-2 align-items-center">
+            <select class="form-select form-select-sm" id="sField" aria-label="Search field" style="width:150px"><option value="order">Order Id</option><option value="style">Style</option><option value="po">PO</option><option value="buyer">Buyer</option></select>
+            <input class="form-control form-control-sm" id="search" placeholder="Search…" aria-label="Search strips" />
+            <span class="small text-muted text-nowrap" id="sCount"></span>
+            <button class="btn btn-sm btn-link" id="sClose" aria-label="Close search">✕</button>
+        </div>
+        <div id="sResults" class="d-flex flex-column gap-1 mt-1" style="max-height:180px;overflow-y:auto"></div>
+    </div>
+    <div class="small text-muted mb-2" id="bd-info">Loading…</div>
+    <div class="bd-layout">
+        <div class="bd-wrap" id="bd-wrap"><div class="empty">Loading board…</div></div>
+        <aside class="bd-panel card-lite" id="bd-panel">
+            <div class="d-flex justify-content-between align-items-center"><b>Order list</b><button class="btn btn-sm btn-link p-0" id="panelClose" aria-label="Close order list">✕</button></div>
+            <ul class="nav nav-tabs nav-fill small my-2" id="olTabs">
+                <li class="nav-item"><a class="nav-link active" href="#" data-tab="TNA_COMPLETED">TnA completed</a></li>
+                <li class="nav-item"><a class="nav-link" href="#" data-tab="TNA_PENDING">TnA pending</a></li>
+                <li class="nav-item"><a class="nav-link" href="#" data-tab="OPL">OPL listing</a></li>
+            </ul>
+            <input class="form-control form-control-sm mb-2" id="olQ" placeholder="Search order, style, PO" aria-label="Search order list" />
+            <div id="olList"></div>
+        </aside>
+    </div>
+    <div class="small text-muted mt-2 d-flex gap-2 flex-wrap align-items-center" id="bd-legendline"></div>
+</div>
+
+<div class="modal fade" id="dlg" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+    <div class="modal-header"><h6 class="modal-title" id="dlgTitle"></h6><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+    <div class="modal-body" id="dlgBody"></div>
+    <div class="modal-footer" id="dlgFoot"></div>
+</div></div></div>
+<div id="bd-menu" class="bd-menu d-none"></div>
+<div id="bd-toast" class="toasts"></div>
+
+@section Scripts { <script src="~/js/filtermodal.js" asp-append-version="true"></script><script src="~/js/board.js" asp-append-version="true"></script> }

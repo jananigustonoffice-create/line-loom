@@ -1,0 +1,238 @@
+@model LineLoom.Controllers.ForecastVm
+@using LineLoom.Domain
+@using System.Globalization
+@{
+    ViewData["Title"] = OrderBookRules.Title(Model.Region).Replace("Order Book", "Forecast") + " — buyer forecast models";
+    var b = "/Forecast/" + OrderBookRules.Slug(Model.Region);
+    var canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "orders.edit");
+    var up = Model.Version;
+    var edit = Model.Edit && up != null;
+    var hl = edit && Context.Request.Query["hl"] == "1";
+    var nextMonth = Model.Uploads.Count == 0 ? (DateOnly?)null : Model.Uploads.Max(u => u.FirstMonth).AddMonths(1);
+    var maxCell = Model.Models.Count == 0 ? 1 : Math.Max(1, Model.Models.Max(x => x.Line.Months.Take(up!.MonthCount).DefaultIfEmpty(0).Max()));
+    var names = ViewBag.CatNames as Dictionary<int, string> ?? new();
+    string Pg(int p) => $"{b}/Models?version={up?.Id}&q={Uri.EscapeDataString(Model.Q ?? "")}&page={p}" + (edit ? "&edit=1" : "");
+    var months = up == null ? new List<string>() : Enumerable.Range(0, up.MonthCount).Select(i => up.FirstMonth.AddMonths(i).ToString("MMM yy", CultureInfo.InvariantCulture)).ToList();
+}
+<partial name="_FcNav" model="@((Model.Region, "models"))" />
+
+@if (up == null)
+{
+    <div class="card-lite" style="max-width:760px">
+        <h5>No buyer forecast yet</h5>
+        <p class="text-muted">Start the first forecast here and type or paste the buyer's quantities, or load your old workbook once.</p>
+        @if (canEdit)
+        {
+            <form method="post" action="@b/NewVersion" class="d-flex flex-wrap gap-2 align-items-end">
+                @Html.AntiForgeryToken()
+                <div><label class="form-label small mb-0">Forecast of</label><input type="date" name="snapshot" class="form-control form-control-sm" value="@DateTime.Today.ToString("yyyy-MM-dd")" /></div>
+                <div><label class="form-label small mb-0">First ETD month</label><input type="month" name="firstMonth" class="form-control form-control-sm" value="@DateTime.Today.AddMonths(4).ToString("yyyy-MM")" /></div><div><label class="form-label small mb-0">End ETD month</label><input type="month" name="lastMonth" class="form-control form-control-sm" value="@DateTime.Today.AddMonths(15).ToString("yyyy-MM")" /></div>
+                <button class="btn btn-sm btn-primary">Start a new forecast</button>
+                <a class="btn btn-sm btn-outline-secondary" href="@b/Upload">Load the old workbook</a>
+            </form>
+        }
+    </div>
+}
+else
+{
+<form method="get" class="toolbar">
+    <select name="version" class="form-select form-select-sm" style="max-width:380px" onchange="this.form.submit()" aria-label="Forecast version">
+        @foreach (var u in Model.Uploads) { <option value="@u.Id" selected="@(up.Id == u.Id)">Forecast of @u.SnapshotDate.ToString("dd-MMM-yyyy") (@u.FirstMonth.ToString("MMM yy") – @u.LastMonth.ToString("MMM yy"))</option> }
+    </select>
+    @if (edit) { <input type="hidden" name="edit" value="1" /> }
+    <input name="q" value="@Model.Q" class="form-control form-control-sm" style="max-width:260px" placeholder="Model, quality, colour or category…" />
+    <button class="btn btn-sm btn-outline-secondary">Search</button>
+    @if (!string.IsNullOrEmpty(Model.Q)) { <a class="btn btn-sm btn-link" href="@b/Models?version=@up.Id@(edit ? "&edit=1" : "")">Clear</a> }
+    <span class="flex-grow-1"></span>
+    <span class="small text-muted">@Model.Total.ToString("N0") rows@(Model.UnknownSmv > 0 ? $" · {Model.UnknownSmv:N0} models without SMV" : "")</span>
+    @if (canEdit && !edit) { <a class="btn btn-sm btn-outline-primary" href="@b/Models?version=@up.Id&edit=1">✎ Change this forecast</a> }
+    @if (canEdit) { <button type="button" class="btn btn-sm btn-primary" onclick="var d=document.getElementById('fcNew');d.open=true;d.scrollIntoView({behavior:'smooth',block:'center'})">➕ New forecast</button> }
+    @if (canEdit && nextMonth != null) { <button type="submit" form="fcNext" class="btn btn-sm btn-success">➕ Add next month (@nextMonth.Value.ToString("MMM yyyy", CultureInfo.InvariantCulture))</button> }
+    @if (edit) { <a class="btn btn-sm btn-success" href="@b/Models?version=@up.Id">✓ Done editing</a> }
+    @if (canEdit) { <button type="submit" form="fcDel" class="btn btn-sm btn-outline-danger" data-confirm="Delete the whole forecast of @up.SnapshotDate.ToString("dd-MMM-yyyy") (@up.LineCount.ToString("N0") lines)? This cannot be undone.">🗑 Delete this forecast</button> }
+</form>
+@if (canEdit)
+{
+    <form id="fcDel" method="post" action="@b/DeleteVersion">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@up.Id" /><input type="hidden" name="back" value="models" /></form>
+}
+
+@if (canEdit && nextMonth != null)
+{
+    <form id="fcNext" method="post" action="@b/NextMonth">@Html.AntiForgeryToken()</form>
+}
+@if (canEdit)
+{
+    <details id="fcNew" class="card-lite mb-2 py-2">
+        <summary class="small text-muted" style="cursor:pointer">➕ New forecast — choose the first ETD month and the end ETD month</summary>
+        <form method="post" action="@b/NewVersion" class="d-flex flex-wrap gap-2 align-items-end mt-2">
+            @Html.AntiForgeryToken()
+            <div><label class="form-label small mb-0">Forecast of</label><input type="date" name="snapshot" class="form-control form-control-sm" value="@DateTime.Today.ToString("yyyy-MM-dd")" /></div>
+            <div><label class="form-label small mb-0">First ETD month</label><input type="month" name="firstMonth" class="form-control form-control-sm" value="@DateTime.Today.AddMonths(4).ToString("yyyy-MM")" /></div><div><label class="form-label small mb-0">End ETD month</label><input type="month" name="lastMonth" class="form-control form-control-sm" value="@DateTime.Today.AddMonths(15).ToString("yyyy-MM")" /></div>
+            <div><label class="form-label small mb-0">Start from</label>
+                <select name="copyFrom" class="form-select form-select-sm" style="min-width:300px">
+                    <option value="@up.Id">Roll forward the forecast of @up.SnapshotDate.ToString("dd-MMM-yyyy") (quantities stay under their month)</option>
+                    <option value="">A blank forecast</option>
+                </select></div>
+            <button class="btn btn-sm btn-primary">Create forecast</button>
+        </form>
+    </details>
+}
+
+@if (edit)
+{
+    @if (Model.AddedCount > 0)
+    {
+        <div class="alert alert-success py-2 mb-2"><b>@Model.AddedCount.ToString("N0") line@(Model.AddedCount == 1 ? "" : "s") added</b> — shown first, in green. Check them, then carry on or click <b>Done editing</b>.</div>
+    }
+    @if (hl)
+    {
+        <div class="alert alert-success py-2 mb-2"><b>@months.Last() added.</b> Everything moved one month along. Type the buyer's quantities for <b>@months.Last()</b> in the green column on the right, and change any other month the buyer changed. It saves by itself — click <b>Done editing</b> when finished.</div>
+    }
+    <div class="card-lite mb-2 py-2">
+        <div class="d-flex flex-wrap gap-3 align-items-end">
+            <div class="small text-muted flex-grow-1">Type in any cell — it saves as soon as you leave it (<span id="fcState" class="fw-semibold">all saved</span>). Months run from <b>@months[0]</b> to <b>@months.Last()</b>. Leave a month empty for 0.</div>
+        </div>
+        <details class="mt-2">
+            <summary class="small fw-semibold" style="cursor:pointer">More: change the dates, or paste rows from Excel</summary>
+            <div class="mt-2">
+            <form method="post" action="@b/EditVersion" class="d-flex flex-wrap gap-2 align-items-end">
+                @Html.AntiForgeryToken()<input type="hidden" name="id" value="@up.Id" />
+                <div><label class="form-label small mb-0">Forecast of</label><input type="date" name="snapshot" class="form-control form-control-sm" value="@up.SnapshotDate.ToString("yyyy-MM-dd")" /></div>
+                <div><label class="form-label small mb-0">First ETD month</label><input type="month" name="firstMonth" class="form-control form-control-sm" value="@up.FirstMonth.ToString("yyyy-MM")" /></div>
+                <div><label class="form-label small mb-0">End ETD month</label><input type="month" name="lastMonth" class="form-control form-control-sm" value="@up.LastMonth.ToString("yyyy-MM")" /></div>
+                <button class="btn btn-sm btn-outline-secondary">Save dates</button>
+            </form>
+            </div>
+            <form method="post" action="@b/PasteLines" class="mt-2">
+                @Html.AntiForgeryToken()<input type="hidden" name="version" value="@up.Id" />
+                <div class="small text-muted mb-1">Copy rows in Excel with the columns <b>Model, Quality, Colour</b> and then the <b>monthly quantities</b> (@months[0] first, up to @months.Last()), paste them here and add. Rows with no number are skipped.</div>
+                <textarea name="text" class="form-control form-control-sm" rows="5" placeholder="1091&#9;1210&#9;1098&#9;540&#9;&#9;500 …"></textarea>
+                <button class="btn btn-sm btn-primary mt-2">Add the pasted rows</button>
+            </form>
+        </details>
+    </div>
+    <form id="fcTok" class="d-none">@Html.AntiForgeryToken()</form>
+}
+
+<div class="card-lite p-0 mb-3">
+<div class="table-wrap" style="max-height:68vh">
+<table class="table table-sm align-middle mb-0 ob-table fc-table fc-fixed fcm @(edit ? "fc-edit" : "")" id="fcGrid" data-version="@up.Id" data-url="@b" style="min-width:@(92+84+84+44+58+84+96+(edit?76:0)+months.Count*(edit?70:64))px">
+    <colgroup><col style="width:92px" /><col style="width:84px" /><col style="width:84px" /><col style="width:44px" /><col style="width:58px" />
+        @for (var i = 0; i < months.Count; i++) { <col style="width:@(edit ? 70 : 64)px" /> }
+        <col style="width:84px" /><col style="width:96px" />@if (edit) { <col style="width:76px" /> }</colgroup>
+    <thead>
+      <tr class="fcm-band"><th colspan="5">Model</th><th colspan="@months.Count" class="fc-sepl">ETD months &nbsp;·&nbsp; @months[0] to @months.Last()</th><th colspan="@(edit ? 3 : 2)" class="fc-sepl">Total</th></tr>
+      <tr><th class="fcm-stick">Model</th><th>Quality</th><th>Colour</th><th class="text-center">Cat</th><th class="text-end">SMV</th>
+        @for (var i = 0; i < months.Count; i++) { <th class="text-end @(hl && i == months.Count - 1 ? "fc-hl" : "") @(i == 0 ? "fc-sepl" : "")">@months[i]</th> }
+        <th class="text-end fc-sepl">Total pcs</th><th class="text-end">Minutes</th>@if (edit) { <th></th> }</tr>
+    </thead>
+    <tbody>
+    @if (edit)
+    {
+        <tr class="fc-new" data-id="">
+            <td class="fcm-stick"><input class="form-control form-control-sm fc-f" data-f="model" maxlength="60" placeholder="New model" aria-label="New model" /></td>
+            <td><input class="form-control form-control-sm fc-f" data-f="quality" maxlength="60" placeholder="Quality" aria-label="Quality" /></td>
+            <td><input class="form-control form-control-sm fc-f" data-f="colour" maxlength="60" placeholder="Colour" aria-label="Colour" /></td>
+            <td></td><td></td>
+            @for (var i = 0; i < months.Count; i++) { <td class="@(hl && i == months.Count - 1 ? "fc-hl" : "") @(i == 0 ? "fc-sepl" : "")"><input class="form-control form-control-sm text-end fc-m" inputmode="numeric" aria-label="@months[i]" /></td> }
+            <td class="text-end fc-tot fc-sepl">0</td><td></td>
+            <td><button type="button" class="btn btn-sm btn-primary fc-add">Add</button></td>
+        </tr>
+    }
+    @foreach (var m in Model.Models)
+    {
+        <tr data-id="@m.Line.Id" data-smv="@m.Smv.ToString("0.####", CultureInfo.InvariantCulture)" class="@(edit && Model.Since != null && m.Line.CreatedAt >= Model.Since ? "fc-added" : "")">
+        @if (edit)
+        {
+            <td class="fcm-stick"><input class="form-control form-control-sm fc-f" data-f="model" maxlength="60" value="@m.Line.Model" aria-label="Model" /></td>
+            <td><input class="form-control form-control-sm fc-f" data-f="quality" maxlength="60" value="@m.Line.Quality" aria-label="Quality" /></td>
+            <td><input class="form-control form-control-sm fc-f" data-f="colour" maxlength="60" value="@m.Line.Colour" aria-label="Colour" /></td>
+        }
+        else { <td class="fw-semibold fcm-stick">@m.Line.Model</td><td>@m.Line.Quality</td><td>@m.Line.Colour</td> }
+            <td class="text-center" title="@(names.GetValueOrDefault(m.Category, ""))">@if (m.Category == 0) { <span class="text-muted">–</span> } else { <span class="fcm-cat">@m.Category</span> }</td>
+            <td class="text-end">@if (m.Smv == 0) { <span class="fcm-nosmv" title="No SMV known for this model - add it in Order Book Master">no SMV</span> } else { <span class="text-muted">@m.Smv.ToString("0.##", CultureInfo.InvariantCulture)</span> }</td>
+            @for (var i = 0; i < months.Count; i++)
+            {
+                var q = m.Line.Months[i];
+                if (edit) { <td class="@(hl && i == months.Count - 1 ? "fc-hl" : "") @(i == 0 ? "fc-sepl" : "")"><input class="form-control form-control-sm text-end fc-m" inputmode="numeric" value="@(q > 0 ? q.ToString() : "")" aria-label="@m.Line.Model @months[i]" /></td> }
+                else { <td class="text-end @(i == 0 ? "fc-sepl" : "") @(q > 0 ? "fc-heat" : "fcm-zero")" style="--a:@((q / (double)maxCell).ToString("0.###", CultureInfo.InvariantCulture))">@(q > 0 ? q.ToString("N0") : "·")</td> }
+            }
+            <td class="text-end fw-semibold fc-tot fc-sepl">@m.Line.Pcs.ToString("N0")</td><td class="text-end fc-min">@m.Min.ToString("N0")</td>
+            @if (edit) { <td><button type="button" class="btn btn-sm btn-outline-danger fc-del" title="Remove this line" aria-label="Remove @m.Line.Model">✕</button></td> }
+        </tr>
+    }
+    @if (Model.Models.Count == 0 && !edit) { <tr><td colspan="19" class="text-center text-muted py-4">Nothing matches.@(canEdit ? " Use Edit this forecast to add lines." : "")</td></tr> }
+    </tbody>
+</table>
+</div>
+@if (Model.Total > Model.PageSize)
+{
+    var pages = (Model.Total + Model.PageSize - 1) / Model.PageSize;
+    <div class="d-flex gap-2 align-items-center p-2 small">
+        @if (Model.Page > 1) { <a class="btn btn-sm btn-outline-secondary" href="@Pg(Model.Page - 1)">‹ Previous</a> }
+        <span>Page @Model.Page of @pages</span>
+        @if (Model.Page < pages) { <a class="btn btn-sm btn-outline-secondary" href="@Pg(Model.Page + 1)">Next ›</a> }
+    </div>
+}
+</div>
+}
+@section Scripts {
+<script>
+(() => {
+    const grid = document.getElementById('fcGrid'); const tokEl = document.querySelector('#fcTok input[name=__RequestVerificationToken]');
+    if (!grid || !tokEl) return;
+    const url = grid.dataset.url, ver = grid.dataset.version;
+    const rvt = tokEl.value;
+    const state = document.getElementById('fcState');
+    let pending = 0;
+    const set = (t, bad) => { state.textContent = t; state.style.color = bad ? '#dc2626' : ''; };
+    const post = async (action, data) => {
+        const body = new URLSearchParams();
+        for (const [k, v] of data) body.append(k, v);
+        body.append('__RequestVerificationToken', rvt);
+        const r = await fetch(url + '/' + action, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', RequestVerificationToken: rvt }, body });
+        let j = null; try { j = await r.json(); } catch { }
+        if (!r.ok) throw new Error(j?.error || ('Could not save (' + r.status + ')'));
+        return j;
+    };
+    const rowData = tr => {
+        const d = [['version', ver]];
+        if (tr.dataset.id) d.push(['id', tr.dataset.id]);
+        tr.querySelectorAll('.fc-f').forEach(i => d.push([i.dataset.f, i.value]));
+        tr.querySelectorAll('.fc-m').forEach(i => d.push(['m', i.value]));
+        return d;
+    };
+    const sum = tr => [...tr.querySelectorAll('.fc-m')].reduce((a, i) => a + (parseInt((i.value || '0').replace(/,/g, ''), 10) || 0), 0);
+    const paint = tr => {
+        const pcs = sum(tr); tr.querySelector('.fc-tot').textContent = pcs.toLocaleString();
+        const m = tr.querySelector('.fc-min'); if (m) m.textContent = Math.round(pcs * parseFloat(tr.dataset.smv || '0')).toLocaleString();
+    };
+    grid.addEventListener('input', e => { const tr = e.target.closest('tr'); if (tr && e.target.classList.contains('fc-m')) paint(tr); });
+    grid.addEventListener('change', async e => {
+        const tr = e.target.closest('tr'); if (!tr || !tr.dataset.id) return;     // the "new" row waits for its Add button
+        tr.classList.remove('fc-bad'); pending++; set('saving…');
+        try { await post('SaveLine', rowData(tr)); tr.classList.add('fc-ok'); setTimeout(() => tr.classList.remove('fc-ok'), 900); }
+        catch (err) { tr.classList.add('fc-bad'); tr.title = err.message; set(err.message, true); pending--; return; }
+        pending--; if (pending === 0) set('all saved');
+    });
+    grid.addEventListener('click', async e => {
+        const add = e.target.closest('.fc-add');
+        if (add) {
+            const tr = add.closest('tr');
+            try {
+                set('adding…');
+                                const j = await post('SaveLine', rowData(tr)); location.href = url + '/Models?version=' + ver + '&edit=1&since=' + encodeURIComponent(j.since);
+            } catch (err) { set(err.message, true); tr.classList.add('fc-bad'); }
+            return;
+        }
+        const del = e.target.closest('.fc-del');
+        if (del) {
+            const tr = del.closest('tr');
+            if (!confirm('Remove model ' + tr.querySelector('[data-f=model]').value + ' from this forecast?')) return;
+            try { await post('DeleteLine', [['version', ver], ['id', tr.dataset.id]]); tr.remove(); set('all saved'); }
+            catch (err) { set(err.message, true); }
+        }
+    });
+})();
+</script>
+}

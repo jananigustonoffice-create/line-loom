@@ -1,0 +1,77 @@
+/* =====================================================================
+   MOTION & ICON LAYER — entrance animations, animated icons, stitching thread on page banners,
+   illustrations, button icons, ripples and confetti. Loaded last. Everything is switched off
+   for people who ask their system for reduced motion.
+   ===================================================================== */
+
+/* ---------------------------------------------------------------- staggered entrance */
+.anim-in { animation: animIn .55s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--i, 0) * 55ms); }
+@keyframes animIn { from { opacity: 0; transform: translateY(14px) scale(.985); } to { opacity: 1; transform: none; } }
+.anim-row { animation: rowIn .4s ease both; animation-delay: calc(var(--i, 0) * 28ms); }
+@keyframes rowIn { from { opacity: 0; transform: translateX(-8px); } to { opacity: 1; transform: none; } }
+
+/* ---------------------------------------------------------------- sidebar icons */
+.sidebar nav a svg { transition: transform .35s cubic-bezier(.3,1.6,.5,1); transform-origin: 50% 60%; }
+.sidebar nav a:hover svg { transform: translateY(-2px) rotate(-8deg) scale(1.15); }
+.sidebar nav a.active svg { animation: navGlow 2.6s ease-in-out infinite; }
+@keyframes navGlow { 50% { filter: drop-shadow(0 0 6px rgba(255,255,255,.75)); transform: scale(1.08); } }
+
+/* ---------------------------------------------------------------- page banner: icon draws itself, thread stitches across */
+.page-hero .ph-icon { animation: heroIconIn 1.1s cubic-bezier(.2,.8,.2,1) both, heroFloat 6s ease-in-out 1.1s infinite; }
+.page-hero .ph-icon * { stroke-dasharray: 220; stroke-dashoffset: 220; animation: draw 1.6s ease .15s forwards; }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+@keyframes heroIconIn { from { opacity: 0; transform: translateY(-50%) rotate(-24deg) scale(.6); } to { opacity: .22; transform: translateY(-50%) rotate(-8deg); } }
+@keyframes heroFloat { 50% { transform: translateY(calc(-50% - 8px)) rotate(-4deg); } }
+.ph-thread { position: absolute; left: 0; right: 0; bottom: 0; height: 12px; pointer-events: none; opacity: .45; }
+.ph-thread path { fill: none; stroke: #fff; stroke-width: 1.6; stroke-dasharray: 7 6; stroke-linecap: round; animation: stitch 2.4s linear infinite; }
+@keyframes stitch { to { stroke-dashoffset: -26; } }
+.ph-needle { position: absolute; bottom: -2px; width: 18px; height: 18px; opacity: .75; animation: needle 9s linear infinite; pointer-events: none; }
+@keyframes needle { from { left: -30px; } to { left: calc(100% + 30px); } }
+.ph-spark { position: absolute; width: 6px; height: 6px; border-radius: 50%; background: #fff; opacity: 0; animation: spark 3.6s ease-in-out infinite; pointer-events: none; }
+@keyframes spark { 0%, 100% { opacity: 0; transform: scale(.4); } 50% { opacity: .9; transform: scale(1); } }
+
+/* ---------------------------------------------------------------- dashboard banner */
+.hero { overflow: hidden; }
+
+/* ---------------------------------------------------------------- tiles: shimmer + icon bounce */
+.stat .shine, .kpi-tile .shine { position: absolute; inset: 0; pointer-events: none; overflow: hidden; border-radius: inherit; z-index: auto; }
+.stat .shine::before, .kpi-tile .shine::before { content: ""; position: absolute; top: -40%; left: -60%; width: 40%; height: 180%; transform: rotate(20deg);
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent); }
+.stat:hover .shine::before, .kpi-tile:hover .shine::before { animation: shine .9s ease; }
+@keyframes shine { to { left: 130%; } }
+.stat:hover .ico { animation: bounce .6s cubic-bezier(.3,1.8,.5,1); }
+@keyframes bounce { 40% { transform: translateY(-5px) rotate(-10deg) scale(1.12); } }
+
+/* ---------------------------------------------------------------- empty states: illustrated */
+.empty.has-art::before { display: none; }
+.empty-art { display: block; width: 132px; height: 96px; margin: 0 auto 8px; }
+.empty-art .spool { animation: heroFloat2 3.2s ease-in-out infinite; transform-origin: center; }
+.empty-art .thread { stroke-dasharray: 5 5; animation: stitch 1.8s linear infinite; }
+@keyframes heroFloat2 { 50% { transform: translateY(-5px) rotate(-4deg); } }
+td.empty .empty-art { width: 104px; height: 76px; }
+
+/* ---------------------------------------------------------------- button icons + ripple */
+.btn .bi-auto { width: 1.05em; height: 1.05em; margin-right: .38em; vertical-align: -.16em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .25s; }
+.btn:hover .bi-auto { transform: scale(1.18) rotate(-6deg); }
+.btn-sm .bi-auto { width: .95em; height: .95em; }
+.btn { position: relative; overflow: hidden; }
+.ripple { position: absolute; border-radius: 50%; transform: scale(0); background: currentColor; opacity: .25; pointer-events: none; animation: ripple .6s ease-out forwards; }
+@keyframes ripple { to { transform: scale(2.6); opacity: 0; } }
+
+/* ---------------------------------------------------------------- confetti on success */
+.confetti { position: fixed; z-index: 3500; width: 8px; height: 12px; border-radius: 2px; pointer-events: none; animation: confetti 1.1s cubic-bezier(.2,.7,.4,1) forwards; }
+@keyframes confetti { to { transform: translate(var(--dx), var(--dy)) rotate(var(--rot)); opacity: 0; } }
+
+/* ---------------------------------------------------------------- brand logo: woven shimmer */
+.sidebar .brand svg { animation: logoIn .8s cubic-bezier(.3,1.6,.5,1) both; }
+.sidebar .brand:hover svg { animation: wobble .6s ease; }
+@keyframes logoIn { from { transform: scale(.4) rotate(-30deg); opacity: 0; } }
+@keyframes wobble { 30% { transform: rotate(-12deg) scale(1.1); } 60% { transform: rotate(8deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+    .anim-in, .anim-row, .page-hero .ph-icon, .page-hero .ph-icon *, .ph-thread path, .ph-needle, .ph-spark, .sidebar nav a.active svg,
+    .stat:hover .ico, .empty-art *, .confetti, .sidebar .brand svg { animation: none !important; }
+    .page-hero .ph-icon * { stroke-dashoffset: 0; }
+    .ph-needle, .ph-spark, .ripple, .confetti { display: none; }
+}
+@media print { .ph-thread, .ph-needle, .ph-spark, .confetti { display: none !important; } }

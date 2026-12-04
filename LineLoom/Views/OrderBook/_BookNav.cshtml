@@ -1,0 +1,33 @@
+@* Sub-navigation shared by every Order Book page. Model: (region, active page key). *@
+@model (LineLoom.Domain.OrderBookRegion Region, string Active)
+@{
+    var b = "/OrderBook/" + LineLoom.Domain.OrderBookRules.Slug(Model.Region);
+    var analysis = "/BookDashboard/" + LineLoom.Domain.OrderBookRules.Slug(Model.Region) + "/Analysis";
+    var canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "orders.edit");
+    var other = Model.Region == LineLoom.Domain.OrderBookRegion.SL ? LineLoom.Domain.OrderBookRegion.International : LineLoom.Domain.OrderBookRegion.SL;
+    var pages = new List<(string Key, string Label, string Href, string Color, string Icon)>
+    {
+        ("analysis", "Order analysis", analysis, "#6366f1", "<path d='M4 20V10M10 20V4M16 20v-7M22 20H2'/>"),
+        ("list", "Order book", b, "#2563eb", "<path d='M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z'/><path d='M8 7h7M8 11h5'/>"),
+        ("prod", "Production & shipping update", b + "/Production", "#f59e0b", "<path d='M2 7h11v9H2zM13 10h4l4 3v3h-8'/><circle cx='6' cy='18' r='2'/><circle cx='17' cy='18' r='2'/>"),
+        ("summary", "Summary", b + "/Summary", "#8b5cf6", "<path d='M21 12A9 9 0 1 1 12 3v9z'/><path d='M15 3.5A9 9 0 0 1 20.5 9H15z'/>"),
+        ("reports", "Reports", analysis + "?tab=reports", "#0d9488", "<path d='M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z'/><path d='M14 3v6h6M12 12v6m-3-3 3 3 3-3'/>"),
+        ("master", "Order Book Master", "/OrderBook/Master", "#db2777", "<path d='M12 3 3 8l9 5 9-5z'/><path d='m3 13 9 5 9-5'/>"),
+    };
+    if (canEdit)
+    {
+        pages.Add(("buyer", "Buyer file (match & approve)", b + "/Buyer", "#16a34a", "<circle cx='12' cy='12' r='9'/><path d='m8 12 3 3 5-6'/>"));
+        pages.Add(("sah", "SAH report upload", b + "/Sah", "#ea580c", "<path d='M4 4h16v16H4z'/><path d='M4 10h16M10 4v16'/>"));
+        pages.Add(("import", "Import from Excel", b + "/Import", "#0891b2", "<path d='M12 15V3m-4 4 4-4 4 4'/><path d='M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5'/>"));
+    }
+}
+<nav class="ob-nav obx" aria-label="Order book pages">
+    @foreach (var p in pages)
+    {
+        <a class="@(p.Key == Model.Active ? "on" : "")" style="--c:@p.Color" href="@p.Href" aria-current="@(p.Key == Model.Active ? "page" : null)">
+            <i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">@Html.Raw(p.Icon)</svg></i>@p.Label
+        </a>
+    }
+    <span class="flex-grow-1"></span>
+    <a class="ob-switch" href="/OrderBook/@LineLoom.Domain.OrderBookRules.Slug(other)" title="Switch book">⇄ @LineLoom.Domain.OrderBookRules.Title(other)</a>
+</nav>

@@ -1,0 +1,44 @@
+@{
+    ViewData["Title"] = "Process Boards";
+    var cfg = new
+    {
+        tab = (string)ViewBag.Tab, process = (string?)ViewBag.Process, canEdit = ViewBag.CanEdit == true, factories = ViewBag.Factories, buyers = ViewBag.Buyers,
+        processes = LineLoom.Services.PlanningService.Processes.Select(p => new { p.Name, p.Resource, p.PerFactory, p.CapacityPcs, p.Offset, p.ProductTypes, p.Color }),
+        sewingColor = LineLoom.Services.PlanningService.SewingColor,
+    };
+}
+<div id="pb">
+    <ul class="nav nav-tabs mb-2" id="pbTabs">
+        @foreach (var t in new[] { "CAPACITY BOARD", "PLANNING BOARD", "ORDER VIEW" }) { <li class="nav-item"><a class="nav-link" href="#" data-tab="@t">@t</a></li> }
+    </ul>
+    <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between no-print mb-2" id="pbBar">
+        <div class="d-flex gap-2 align-items-center flex-wrap">
+            <select class="form-select form-select-sm" id="pbProc" aria-label="Select process" style="width:220px"><option value="">Select Process</option></select>
+            <span class="small text-muted" id="pbInfo"></span>
+            <span id="pbPager" class="d-flex gap-1 align-items-center small text-muted"></span>
+        </div>
+        <div class="d-flex gap-1 align-items-center flex-wrap position-relative">
+            <span class="small text-muted d-none" id="pbStatus"></span>
+            <button class="btn btn-sm btn-outline-secondary d-none" id="pbRefresh">↻ Refresh</button>
+            <input class="form-control form-control-sm d-none" id="pbOrderQ" placeholder="Search order" style="width:180px" />
+            <button class="btn btn-sm btn-outline-secondary" onclick="window.print()">⎙ Print</button>
+            <button class="btn btn-sm btn-outline-secondary" id="pbFilter">⛛ Filter</button>
+            <button class="btn btn-sm btn-link d-none" id="pbClear">Clear</button>
+            <div class="dropdown d-none" id="pbLblWrap">
+                <button class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" data-bs-auto-close="outside" id="pbLblBtn" aria-label="Strip label">Label: Order</button>
+                <div class="dropdown-menu p-2" id="pbLblMenu" style="min-width:200px"></div>
+            </div>
+            <select class="form-select form-select-sm" id="pbView" aria-label="Timeline view" style="width:110px"><option>Weekly</option><option>Monthly</option></select>
+        </div>
+    </div>
+    <div id="pbBody"><div class="empty">Loading…</div></div>
+    <div class="small text-muted mt-2 d-flex flex-wrap gap-3 align-items-center" id="pbLegend"></div>
+</div>
+<div class="modal fade" id="pbModal" tabindex="-1"><div class="modal-dialog" style="max-width:780px"><div class="modal-content">
+    <div class="modal-header"><h6 class="modal-title" id="pbmTitle"></h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body" id="pbmBody"></div>
+    <div class="modal-footer" id="pbmFoot"></div>
+</div></div></div>
+<div id="bd-toast" class="toasts"></div>
+<script id="pbCfg" type="application/json">@Html.Raw(System.Text.Json.JsonSerializer.Serialize(cfg, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase }).Replace("<", "\\u003c"))</script>
+@section Scripts { <script src="~/js/filtermodal.js" asp-append-version="true"></script><script src="~/js/process.js" asp-append-version="true"></script> }

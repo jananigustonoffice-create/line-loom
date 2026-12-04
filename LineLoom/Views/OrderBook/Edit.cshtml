@@ -1,0 +1,227 @@
+@model LineLoom.Controllers.OrderBookEditVm
+@using LineLoom.Domain
+@{
+    var f = Model.Form; var e = Model.Entry;
+    var b = "/OrderBook/" + OrderBookRules.Slug(Model.Region);
+    ViewData["Title"] = f.Id is null ? "New order" : $"MIE PO {f.MiePo}";
+    var ret = Context.Request.Query["returnUrl"].ToString() is { Length: > 0 } r && Url.IsLocalUrl(r) ? r : b;
+    var ro = !Model.CanEdit;
+    var months = f.Months.ToList();
+    if (!ro) months.Add(new LineLoom.Controllers.OrderBookMonthRow { Month = LineLoom.Services.Clock.Today.ToString("yyyy-MM") });
+    var today = LineLoom.Services.Clock.Today;
+    var sl = Model.Region == OrderBookRegion.SL;
+    string H(string slName, string intlName) => sl ? slName : intlName;   // same headings as the Excel sheet
+}
+<partial name="_BookNav" model="@((Model.Region, "list"))" />
+<a href="@ret" class="small">‹ @OrderBookRules.Title(Model.Region)</a>
+
+@if (Model.Errors.Count > 0)
+{
+    <div class="alert alert-danger mt-2"><b>Not saved:</b><ul class="mb-0">@foreach (var er in Model.Errors) { <li>@er</li> }</ul></div>
+}
+
+<form method="post" action="@b/Save" class="mt-2">
+    @Html.AntiForgeryToken()
+    <input type="hidden" name="Id" value="@f.Id" /><input type="hidden" name="returnUrl" value="@ret" />
+    <fieldset disabled="@ro">
+    <div class="ob-edit">
+        <div>
+            <div class="card-lite mb-3">
+                <div class="d-flex align-items-baseline gap-2"><h6>Order</h6><span class="small text-muted" id="obFillNote"></span><span class="flex-grow-1"></span><a class="small" href="/OrderBook/Master" title="Order Book Master: models with SMV, categories, factories, locations, segments">Order Book Master ›</a></div>
+                <div class="row g-2">
+                    <div class="col-md-3"><label class="form-label small">MIE PO *</label><input name="MiePo" class="form-control form-control-sm" value="@f.MiePo" required maxlength="40" /></div>
+                    <div class="col-md-3"><label class="form-label small">D365 PO</label><input name="D365Po" class="form-control form-control-sm" value="@f.D365Po" maxlength="40" /></div>
+                    <div class="col-md-3"><label class="form-label small">@H("CONTRACT NO", "Week")</label><input name="ContractNo" class="form-control form-control-sm" value="@f.ContractNo" maxlength="60" placeholder="B-2602-w37" /></div>
+                    <div class="col-md-3"><label class="form-label small">Segment</label><select name="Segment" class="form-select form-select-sm">@foreach (var s in Model.Segments.Union(new[] { f.Segment }, StringComparer.OrdinalIgnoreCase)) { <option selected="@(f.Segment == s)">@s</option> }</select></div>
+                    <div class="col-md-3"><label class="form-label small">@H("MODEL", "Model") *</label><input name="Model" list="obModel" class="form-control form-control-sm" value="@f.Model" required maxlength="60" autocomplete="off" /></div>
+                    <div class="col-md-3"><label class="form-label small">@H("QUALITY", "Quality")</label><input name="Quality" class="form-control form-control-sm" value="@f.Quality" maxlength="60" /></div>
+                    <div class="col-md-3"><label class="form-label small">@H("COLOUR", "Colour")</label><input name="Colour" class="form-control form-control-sm" value="@f.Colour" maxlength="60" /></div>
+                    <div class="col-md-3"><label class="form-label small">@H("QTY", "Qty") *</label><input type="number" min="1" name="Qty" class="form-control form-control-sm" value="@f.Qty" required /></div>
+                    <div class="col-md-3"><label class="form-label small">@H("SMV", "S.M.V")</label><input type="number" step="0.0001" min="0" name="Smv" class="form-control form-control-sm" value="@f.Smv.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture)" /></div>
+                    <div class="col-md-3"><label class="form-label small">Location</label><input name="Location" list="obLoc" class="form-control form-control-sm" value="@f.Location" maxlength="60" /></div>
+                    <div class="col-md-3"><label class="form-label small">Main Category</label><input name="MainCategory" list="obMain" class="form-control form-control-sm" value="@f.MainCategory" maxlength="80" /></div>
+                    <div class="col-md-3"><label class="form-label small">@H("CATEGORY", "Category")</label><input name="Category" list="obCat" class="form-control form-control-sm" value="@f.Category" maxlength="80" /></div>
+                    @if (sl) { <div class="col-md-3"><label class="form-label small">Catogery Number</label><input type="number" min="0" name="CategoryNumber" class="form-control form-control-sm" value="@f.CategoryNumber" /></div> }
+                    <div class="@(sl ? "col-md-9" : "col-12")"><label class="form-label small">@H("COMMENTS", "Comments")</label><input name="Comments" class="form-control form-control-sm" value="@f.Comments" maxlength="500" /></div>
+                </div>
+            </div>
+            <div class="card-lite mb-3">
+                <h6>Dates</h6>
+                <div class="row g-2">
+                    <div class="col-md-3"><label class="form-label small">@H("RECEVIED DATE", "Rec Date")</label><input type="date" name="ReceivedDate" class="form-control form-control-sm" value="@f.ReceivedDate?.ToString("yyyy-MM-dd")" /></div>
+                    <div class="col-md-3"><label class="form-label small">@H("REQ DATE", "Req Date")</label><input type="date" name="RequiredDate" class="form-control form-control-sm" value="@f.RequiredDate?.ToString("yyyy-MM-dd")" /></div>
+                    <div class="col-md-3"><label class="form-label small">@H("STANDARD LEAD TIME", "Standed Lead Time")</label><input type="number" min="0" name="StandardLeadDays" class="form-control form-control-sm" value="@f.StandardLeadDays" /></div>
+                    <div class="col-md-3"><label class="form-label small">Adjust days (After Adjust 28 days)</label><input type="number" min="0" name="AdjustDays" class="form-control form-control-sm" value="@f.AdjustDays" /></div>
+                </div>
+            </div>
+            <div class="card-lite mb-3">
+                <h6>Production by month</h6>
+                <div class="small text-muted mb-2">Pieces sewn in each month (the month columns of the sheet). "Production complete" is worked out from these.</div>
+                <table class="table table-sm mb-2" style="max-width:420px"><thead><tr><th>Month</th><th class="text-end">Pieces</th><th></th></tr></thead>
+                    <tbody id="obMonths">
+                    @for (var i = 0; i < months.Count; i++)
+                    {
+                        <tr><td><input type="month" name="Months[@i].Month" class="form-control form-control-sm" value="@months[i].Month" /></td>
+                            <td><input type="number" min="0" name="Months[@i].Qty" class="form-control form-control-sm text-end" value="@(months[i].Qty == 0 && i == months.Count - 1 && !ro ? "" : months[i].Qty)" /></td>
+                            <td>@if (!ro) { <button type="button" class="btn btn-sm btn-link text-danger" data-ob-del aria-label="Remove month">✕</button> }</td></tr>
+                    }
+                    </tbody>
+                </table>
+                @if (!ro) { <button type="button" class="btn btn-sm btn-outline-secondary" id="obAddMonth">+ Add month</button> }
+                <div class="row g-2 mt-2">
+                    <div class="col-md-4"><label class="form-label small" title="Pieces produced before month-by-month tracking (from the old workbook)">Produced before tracking</label><input type="number" min="0" name="OpeningProduced" class="form-control form-control-sm" value="@f.OpeningProduced" /></div>
+                </div>
+            </div>
+        </div>
+        <div>
+            <div class="card-lite mb-3">
+                <h6>Shipping</h6>
+                <div class="row g-2">
+                    <div class="col-6"><label class="form-label small">Shipped Qty</label><input type="number" min="0" name="ShippedQty" class="form-control form-control-sm" value="@f.ShippedQty" /></div>
+                    <div class="col-6"><label class="form-label small">Ship date</label><input type="date" name="ShipDate" class="form-control form-control-sm" value="@f.ShipDate?.ToString("yyyy-MM-dd")" /></div>
+                </div>
+            </div>
+            <div class="card-lite mb-3">
+                <h6>Commercial</h6>
+                <div class="row g-2">
+                    <div class="col-4"><label class="form-label small">FOB</label><input type="number" step="0.0001" min="0" name="Fob" class="form-control form-control-sm" value="@f.Fob?.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture)" /></div>
+                    <div class="col-4"><label class="form-label small">CM</label><input type="number" step="0.0001" min="0" name="Cm" class="form-control form-control-sm" value="@f.Cm?.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture)" /></div>
+                    <div class="col-4"><label class="form-label small">@H("MCQ", "MQC")</label><input name="Mqc" class="form-control form-control-sm" value="@f.Mqc" maxlength="60" /></div>
+                </div>
+            </div>
+            <div class="card-lite mb-3">
+                <h6>Cancellation</h6>
+                <label class="form-check"><input type="checkbox" class="form-check-input" name="Cancelled" value="true" checked="@f.Cancelled" /> <span class="form-check-label">Order is cancelled</span></label>
+                <label class="form-label small mt-2">Cancelled on</label><input type="date" name="CancelledOn" class="form-control form-control-sm" value="@f.CancelledOn?.ToString("yyyy-MM-dd")" />
+            </div>
+            @if (e != null && !ro)
+            {
+                var maxCancel = e.Cancelled ? 0 : Math.Max(0, e.Qty - Math.Max(1, e.ShippedQty));
+                <div class="card-lite mb-3 ob-part" id="part">
+                    <h6>Partial cancel <span class="small text-muted fw-normal">(cancel some pieces, keep the rest)</span></h6>
+                    <div class="ob-part-nums">
+                        <div><b>@e.OriginalQty.ToString("N0")</b><span>Original</span></div>
+                        <div class="@(e.CancelledQty > 0 ? "bad" : "")"><b>@e.CancelledQty.ToString("N0")</b><span>Cancelled</span></div>
+                        <div><b>@e.Qty.ToString("N0")</b><span>Live order</span></div>
+                    </div>
+                    @if (e.Cancelled) { <div class="small text-muted">This whole order is cancelled. Restore it first to cancel only part.</div> }
+                    else if (maxCancel == 0) { <div class="small text-muted">Nothing left that can be cancelled (@e.ShippedQty.ToString("N0") pcs already shipped).</div> }
+                    else
+                    {
+                        <div class="row g-2">
+                            <div class="col-5"><label class="form-label small" for="pcQty">Pieces to cancel</label><input type="number" id="pcQty" form="obPartForm" name="qty" min="1" max="@maxCancel" class="form-control form-control-sm" placeholder="max @maxCancel.ToString("N0")" required /></div>
+                            <div class="col-7"><label class="form-label small" for="pcDate">Cancelled on</label><input type="date" id="pcDate" form="obPartForm" name="cancelDate" class="form-control form-control-sm" value="@today.ToString("yyyy-MM-dd")" /></div>
+                            <div class="col-12"><label class="form-label small" for="pcWhy">Reason (added to Comments)</label><input id="pcWhy" form="obPartForm" name="reason" maxlength="120" class="form-control form-control-sm" placeholder="e.g. buyer reduced the order" /></div>
+                        </div>
+                        <div class="small text-muted mt-2" id="pcPreview">The order will drop from @e.Qty.ToString("N0") pcs; minutes, balances and values update automatically.</div>
+                        <button class="btn btn-sm btn-outline-danger mt-2" form="obPartForm" data-confirm="Cancel these pieces? The live order quantity goes down by that amount.">Cancel these pieces</button>
+                    }
+                    @if (e.CancelledQty > 0)
+                    {
+                        <button class="btn btn-sm btn-outline-secondary mt-2" form="obPartForm" formaction="@b/RestorePart" data-confirm="Put all @e.CancelledQty.ToString("N0") cancelled pieces back on this order?">↺ Restore @e.CancelledQty.ToString("N0") pcs</button>
+                    }
+                    <div class="small text-muted mt-2">Pieces already shipped cannot be cancelled. To cancel everything use the checkbox above.</div>
+                </div>
+            }
+            @if (e != null)
+            {
+                <div class="card-lite mb-3 ob-calc">
+                    <h6>Calculated <span class="small text-muted fw-normal">(was formulas)</span></h6>
+                    <dl>
+                        @if (sl) { var st = e.SheetStatus(today); <dt>Status</dt><dd>@if (st.Length > 0) { <span class="ob-st ob-st-@st.ToLowerInvariant()">@st</span> }</dd> }
+                        <dt>@H("REQ DATE as per standerd lead time", "Standerd Req Date")</dt><dd>@e.StandardReqDate?.ToString("dd-MMM-yyyy")</dd>
+                        <dt>@H("ACTUAL LEAD TIME", "Actual Lead time")</dt><dd>@e.ActualLeadDays</dd>
+                        <dt>@H("DIFF", "Diff")</dt><dd>@e.LeadDiff</dd>
+                        <dt>@H("After Adujest 28 days", "After Adjust 28 days")</dt><dd>@e.ProductionDue?.ToString("dd-MMM-yyyy")</dd>
+                        <dt>@H("TOTAL SMV", "TOTAL MN")</dt><dd>@e.TotalMin.ToString("N2")</dd>
+                        <dt>Production complete</dt><dd>@e.ProducedQty.ToString("N0")</dd>
+                        <dt>Production complete - TTL MN</dt><dd>@e.ProducedMin.ToString("N0")</dd>
+                        <dt>To be sew</dt><dd>@e.ToBeSewn.ToString("N0")</dd>
+                        <dt>To be sew - TTL MN</dt><dd>@e.ToBeSewnMin.ToString("N0")</dd>
+                        <dt>Balance to ship</dt><dd>@e.BalanceToShip.ToString("N0")</dd>
+                        <dt>@H("Shipped Min", "Shipped Qty- TTL MN")</dt><dd>@e.ShippedMin.ToString("N0")</dd>
+                        @if (!sl) { <dt>Balance to ship - TTL MN</dt><dd>@e.BalanceMin.ToString("N0")</dd> }
+                        @if (e.Fob != null || e.Cm != null)
+                        {
+                            <dt>FOB value</dt><dd>@e.FobValue?.ToString("N2") (shipped @e.FobShipped?.ToString("N2"), balance @e.FobBalance?.ToString("N2"))</dd>
+                            <dt>CM value</dt><dd>@e.CmValue?.ToString("N2") (shipped @e.CmShipped?.ToString("N2"), balance @e.CmBalance?.ToString("N2"))</dd>
+                        }
+                        <dt>smv range</dt><dd>@e.SmvRange</dd>
+                        <dt>@H("Order range", "order range")</dt><dd>@e.OrderRange</dd>
+                        <dt>Factory</dt><dd>@e.Factory</dd>
+                        @if (e.SourceSheet != null) { <dt>Imported from</dt><dd>@e.SourceSheet</dd> }
+                    </dl>
+                </div>
+            }
+        </div>
+    </div>
+    </fieldset>
+    @if (!ro)
+    {
+        <div class="d-flex gap-2"><a class="btn btn-outline-secondary" href="@ret">Cancel</a><button class="btn btn-primary">Save</button></div>
+    }
+</form>
+@if (e != null && !ro)
+{
+    <form method="post" action="@b/CancelPart" id="obPartForm">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@e.Id" /><input type="hidden" name="returnUrl" value="@($"{b}/Edit/{e.Id}?returnUrl={Uri.EscapeDataString(ret)}")" /></form>
+}
+<datalist id="obModel">@foreach (var m in Model.Models) { <option value="@m.Name">@string.Join(" · ", new[] { m.Quality, (sl ? m.Smv ?? m.SmvIntl : m.SmvIntl ?? m.Smv)?.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) is { } sv ? "SMV " + sv : null, m.Category }.Where(x => !string.IsNullOrEmpty(x)))</option> }</datalist>
+<script type="application/json" id="obMasterData">@Html.Raw(System.Text.Json.JsonSerializer.Serialize(new {
+    model = Model.Models.ToDictionary(m => m.Name.ToUpperInvariant(), m => new { q = m.Quality, smv = sl ? m.Smv ?? m.SmvIntl : m.SmvIntl ?? m.Smv, main = m.MainCategory, cat = m.Category, no = m.CategoryNumber }),
+    cat = Model.CategoryMaster.ToDictionary(m => m.Name.ToUpperInvariant(), m => new { main = m.MainCategory, no = m.CategoryNumber }),
+    main = Model.MainCategoryMaster.Where(m => m.LeadDays != null).ToDictionary(m => m.Name.ToUpperInvariant(), m => m.LeadDays),
+}).Replace("<", "\u003c"))</script>
+<datalist id="obLoc">@foreach (var s in Model.Locations) { <option value="@s"></option> }</datalist>
+<datalist id="obMain">@foreach (var s in Model.MainCategories) { <option value="@s"></option> }</datalist>
+<datalist id="obCat">@foreach (var s in Model.Categories) { <option value="@s"></option> }</datalist>
+
+@section Scripts {
+<script>
+(() => {
+    // master fill-in: picking a model / category / main category fills the empty fields (or ones the master filled before)
+    const data = JSON.parse(document.getElementById('obMasterData')?.textContent || '{}');
+    const form = document.querySelector('form[action$="/Save"]'), note = document.getElementById('obFillNote');
+    const fld = n => form?.querySelector(`[name="${n}"]`);
+    const put = (n, v, zeroIsEmpty) => {
+        const el = fld(n); if (!el || v == null || v === '') return false;
+        const cur = el.value.trim(), empty = cur === '' || (zeroIsEmpty && Number(cur) === 0);
+        if (!empty && el.dataset.auto !== cur) return false;
+        el.value = String(v); el.dataset.auto = el.value; el.classList.add('ob-filled'); return true;
+    };
+    const say = t => { if (note) note.textContent = t; };
+    const onModel = () => {
+        const m = data.model?.[fld('Model').value.trim().toUpperCase()]; if (!m) return;
+        const n = [put('Quality', m.q), put('Smv', m.smv, true), put('MainCategory', m.main), put('Category', m.cat), put('CategoryNumber', m.no)].filter(Boolean).length;
+        if (m.main) onMain();
+        say(n ? 'Filled in from the master.' : '');
+    };
+    const onCat = () => {
+        const c = data.cat?.[fld('Category').value.trim().toUpperCase()]; if (!c) return;
+        if (put('MainCategory', c.main) | put('CategoryNumber', c.no)) say('Filled in from the master.');
+        onMain();
+    };
+    const onMain = () => {
+        const d = data.main?.[fld('MainCategory').value.trim().toUpperCase()], el = fld('StandardLeadDays');
+        if (d == null || !el || fld('Id')?.value) return;   // lead time only for new lines
+        put('StandardLeadDays', d);
+    };
+    if (!fld('Id')?.value && fld('StandardLeadDays')) fld('StandardLeadDays').dataset.auto = fld('StandardLeadDays').value;   // the default lead time counts as not typed
+    fld('Model')?.addEventListener('change', onModel);
+    fld('Category')?.addEventListener('change', onCat);
+    fld('MainCategory')?.addEventListener('change', onMain);
+    form?.addEventListener('input', e => { if (e.target.dataset.auto !== undefined && e.target.value !== e.target.dataset.auto) { delete e.target.dataset.auto; e.target.classList.remove('ob-filled'); } });
+
+    const pcq = document.getElementById('pcQty'), pcp = document.getElementById('pcPreview');
+    pcq?.addEventListener('input', () => { const n = +pcq.value || 0, live = +fld('Qty').value || 0; if (pcp) pcp.textContent = n > 0 ? `Order drops from ${live.toLocaleString()} to ${Math.max(0, live - n).toLocaleString()} pcs.` : ''; });
+
+    const body = document.getElementById('obMonths'), add = document.getElementById('obAddMonth');
+    const renumber = () => [...body.rows].forEach((tr, i) => tr.querySelectorAll('input').forEach(inp => inp.name = inp.name.replace(/Months\[\d+\]/, `Months[${i}]`)));
+    body.addEventListener('click', e => { if (e.target.closest('[data-ob-del]')) { e.target.closest('tr').remove(); renumber(); } });
+    add?.addEventListener('click', () => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td><input type="month" name="Months[0].Month" class="form-control form-control-sm" /></td><td><input type="number" min="0" name="Months[0].Qty" class="form-control form-control-sm text-end" /></td><td><button type="button" class="btn btn-sm btn-link text-danger" data-ob-del aria-label="Remove month">✕</button></td>`;
+        body.appendChild(tr); renumber(); tr.querySelector('input').focus();
+    });
+})();
+</script>
+}

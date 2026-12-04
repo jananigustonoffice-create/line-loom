@@ -1,0 +1,65 @@
+@using LineLoom.Services
+@model LineLoom.Controllers.ReportsVm
+@{
+    ViewData["Title"] = "Reports"; var f = Model.F; var rep = Model.Report;
+    var canPlan = User.HasClaim("perm", "*") || User.HasClaim("perm", "planning.edit");
+    string DownloadUrl() => "/Reports/Download" + Context.Request.QueryString.Value;
+}
+<div class="mb-3"><b class="fs-5">Reports</b><div class="text-muted">Select a report and apply filters to generate it</div></div>
+<div class="d-flex gap-3 align-items-start flex-wrap">
+    <div class="rep-nav d-flex flex-column gap-2" style="width:300px">
+        @{ var i = 0; }
+        @foreach (var (name, type) in ReportService.Reports)
+        {
+            i++;
+            <a class="btn text-start d-flex justify-content-between @(name == rep ? "border-primary bg-primary-subtle" : "bg-white border")" href="/Reports?report=@Uri.EscapeDataString(name)"><span>@i. @name</span><span class="chip">@type</span></a>
+        }
+        <div class="small text-muted">6. Tracker reports open the shop-floor tracking module (a separate system).</div>
+    </div>
+    <section class="card-lite flex-grow-1" style="min-width:0">
+        <form method="get" class="toolbar">
+            <input type="hidden" name="report" value="@rep" />
+            @if (rep.StartsWith("Line Loading") && rep != "Line Loading Snapshot")
+            {
+                <div><label class="small text-muted d-block">From</label><input type="date" name="from" class="form-control form-control-sm" value="@f.From?.ToString("yyyy-MM-dd")" /></div>
+                <div><label class="small text-muted d-block">To</label><input type="date" name="to" class="form-control form-control-sm" value="@f.To?.ToString("yyyy-MM-dd")" /></div>
+            }
+            @if (rep == "Line Loading Snapshot") { <div><label class="small text-muted d-block">Snapshot date</label><input type="date" name="snapshotDate" class="form-control form-control-sm" value="@f.SnapshotDate?.ToString("yyyy-MM-dd")" /></div> }
+            @if (rep is "Line Loading" or "Line Loading Snapshot" or "TnA Status")
+            {
+                <select name="factory" class="form-select form-select-sm"><option value="">All factories</option>@foreach (var x in Model.Factories) { <option value="@x.Id" selected="@(x.Id == f.Factory)">@x.Code</option> }</select>
+            }
+            <select name="buyer" class="form-select form-select-sm"><option value="">All buyers</option>@foreach (var x in Model.Buyers) { <option value="@x.Id" selected="@(x.Id == f.Buyer)">@x.Name</option> }</select>
+            @if (rep is "Line Loading Snapshot" or "Order Book Report")
+            {
+                <input name="style" class="form-control form-control-sm" placeholder="Style" value="@f.Style" style="width:110px" />
+                <input name="po" class="form-control form-control-sm" placeholder="Buyer PO" value="@f.Po" style="width:110px" />
+                <input name="color" class="form-control form-control-sm" placeholder="Color" value="@f.Color" style="width:100px" />
+                <select name="productType" class="form-select form-select-sm"><option value="">Product type</option>@foreach (var x in Model.ProductTypes) { <option value="@x.Id" selected="@(x.Id == f.ProductType)">@x.Name</option> }</select>
+            }
+            @if (rep == "TnA Status")
+            {
+                <select name="step" class="form-select form-select-sm"><option value="">Step</option>@foreach (var x in Model.Steps) { <option value="@x.Id" selected="@(x.Id == f.Step)">@x.Name</option> }</select>
+                <select name="status" class="form-select form-select-sm"><option value="">Status</option>@foreach (var x in new[] { "NotStarted", "InProgress", "Done" }) { <option selected="@(x == f.Status)">@x</option> }</select>
+                <input type="date" name="from" class="form-control form-control-sm" value="@f.From?.ToString("yyyy-MM-dd")" title="Target from" /><input type="date" name="to" class="form-control form-control-sm" value="@f.To?.ToString("yyyy-MM-dd")" title="Target to" />
+            }
+            @if (rep == "OTL Specific TnA Status Report")
+            {
+                <select name="order" class="form-select form-select-sm" style="min-width:240px"><option value="">Choose an order…</option>@foreach (var x in Model.TnaOrders) { <option value="@x.Id" selected="@(x.Id == f.Order)">@x.OrderKey</option> }</select>
+            }
+            <button class="btn btn-sm btn-outline-primary">View</button>
+            <span class="flex-grow-1"></span>
+            @if (rep == "Line Loading Snapshot" && canPlan) { <button class="btn btn-sm btn-outline-secondary" formmethod="post" formaction="/Reports/TakeSnapshot" data-confirm="Store today's line loading as a snapshot now?">Take snapshot now</button> }
+            <a class="btn btn-sm btn-primary @(Model.Result!.Rows.Count == 0 ? "disabled" : "")" href="@DownloadUrl()">Download Excel</a>
+        </form>
+        @if (rep == "Line Loading Snapshot" && canPlan) { @Html.AntiForgeryToken() }
+        @if (Model.Result!.Notice != null) { <div class="alert alert-info py-2">@Model.Result.Notice</div> }
+        <partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />
+        <div class="table-wrap"><table class="table table-sm table-hover mb-0">
+            <thead><tr>@foreach (var c in Model.Result.Columns) { <th>@c</th> }</tr></thead>
+            <tbody>
+            @foreach (var r in Model.Page.Items) { <tr>@foreach (var c in r) { <td>@c</td> }</tr> }
+            @if (Model.Page.Total == 0) { <tr><td colspan="@Math.Max(1, Model.Result.Columns.Length)" class="empty">No rows for these filters.</td></tr> }
+            </tbody></table></div>
+    </section>
+</div>

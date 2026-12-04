@@ -1,0 +1,185 @@
+@model LineLoom.Controllers.OrderAnalysisVm
+@using LineLoom.Domain
+@using System.Globalization
+@{
+    var inv = CultureInfo.InvariantCulture;
+    var name = OrderBookRules.Title(Model.Region).Replace(" Order Book", "");
+    ViewData["Title"] = name + " order analysis";
+    var b = "/BookDashboard/" + OrderBookRules.Slug(Model.Region) + "/Analysis";
+    var t = Model.Table;
+    var tabs = new[] { ("status", "Order status"), ("loading", "Required-date loading"), ("category", "Category workload"), ("ontime", "On-time delivery by category"), ("size", "Order-size concentration"), ("complexity", "Garment complexity"), ("matrix", "Model by month"), ("reports", "Reports") };
+    var groups = new[] { ("month", "Month"), ("main", "Main category"), ("category", "Category"), ("model", "Model"), ("po", "PO"), ("location", "Location"), ("hier", "Category › Main category › Model › PO › Location"), ("chart", "Chart") };
+    var f = Model.F;
+    var fq = f.Query();
+    var otherQ = new LineLoom.Controllers.AnalysisFilter { Segment = f.Segment, Factory = f.Factory, Location = f.Location, Main = f.Main, Category = f.Category, Q = f.Q }.Query();
+    var y0 = Model.Today.Year;
+    var ranges = new[] { ("Last year", y0 - 1), ("This year", y0), ("Next year", y0 + 1) };
+    bool IsYear(int y) => !f.All && f.From == $"{y}-01" && f.To == $"{y}-12";
+    var chart = Model.Tab == "size" && Model.Group == "chart";
+    string Show(object? v) => v switch
+    {
+        null => "·",
+        int n => n.ToString("N0", inv),
+        long n => n.ToString("N0", inv),
+        decimal d => d == Math.Floor(d) ? d.ToString("N0", inv) : d.ToString("N2", inv),
+        _ => v.ToString()!,
+    };
+    string Css(int i) => (i >= t.Labels ? "n " : "") + (t.Strong.Contains(i) ? "strong " : "");
+
+    // shading and bars are scaled to the largest value on screen
+    static decimal Num(object? v) => v is int or long or decimal ? Convert.ToDecimal(v) : 0;
+    var heatMax = Math.Max(1m, t.Rows.SelectMany(r => t.Heat.Select(i => Num(r[i]))).DefaultIfEmpty().Max());
+    var colMax = t.Strong.ToDictionary(i => i, i => Math.Max(1m, t.Rows.Select(r => Num(r[i])).DefaultIfEmpty().Max()));
+    string? Fill(int i, object? v) => v == null ? null
+        : t.Heat.Contains(i) ? "--a:" + (Num(v) / heatMax).ToString("0.###", inv)
+        : t.Strong.Contains(i) ? "--w:" + (100 * Num(v) / colMax[i]).ToString("0.#", inv) + "%" : null;
+    // the same factory / status always gets the same badge colour
+    int Hue(string s) => s.Aggregate(7, (h, ch) => (h * 31 + ch) % 360);
+    var badgeAt = Model.Tab == "matrix" ? t.Heads.IndexOf("Factory") : Model.Tab == "status" ? 0 : -1;
+}
+<partial name="~/Views/OrderBook/_BookNav.cshtml" model="@((Model.Region, Model.Tab == "reports" ? "reports" : "analysis"))" />
+
+<div class="oa">
+    <nav class="oa-tabs" aria-label="Analysis">
+        @foreach (var (key, label) in tabs) { <a class="@(key == Model.Tab ? "on" : "")" href="@(b)?tab=@key@(fq)">@label</a> }
+    </nav>
+    <form method="get" action="@b" class="oa-filter">
+        <input type="hidden" name="tab" value="@Model.Tab" /><input type="hidden" name="group" value="@Model.Group" />
+        <label>From<input type="month" name="From" class="form-control form-control-sm" value="@f.From" /></label>
+        <label>To<input type="month" name="To" class="form-control form-control-sm" value="@f.To" /></label>
+        <label>Segment<select name="Segment" class="form-select form-select-sm" onchange="this.form.submit()"><option value="">All</option>@foreach (var x in Model.Segments) { <option selected="@(f.Segment == x)">@x</option> }</select></label>
+        <label>Factory<select name="Factory" class="form-select form-select-sm" onchange="this.form.submit()"><option value="">All</option>@foreach (var x in Model.Factories) { <option selected="@(f.Factory == x)">@x</option> }</select></label>
+        <label>Location<select name="Location" class="form-select form-select-sm" onchange="this.form.submit()"><option value="">All</option>@foreach (var x in Model.Locations) { <option selected="@(f.Location == x)">@x</option> }</select></label>
+        <label>Main category<select name="Main" class="form-select form-select-sm" onchange="this.form.submit()"><option value="">All</option>@foreach (var x in Model.Mains) { <option selected="@(f.Main == x)">@x</option> }</select></label>
+        <label>Category<select name="Category" class="form-select form-select-sm" onchange="this.form.submit()"><option value="">All</option>@foreach (var x in Model.Categories) { <option selected="@(f.Category == x)">@x</option> }</select></label>
+        <label class="grow">Search<input type="search" name="Q" class="form-control form-control-sm" placeholder="PO, model, colour…" value="@f.Q" /></label>
+        <button class="btn btn-sm btn-primary">Load</button>
+        <a class="btn btn-sm btn-link" href="@(b)?tab=@(Model.Tab)&group=@(Model.Group)">Reset</a>
+    </form>
+    <div class="oa-bar">
+        <div class="oa-ranges">
+            @foreach (var (label, y) in ranges) { <a class="@(IsYear(y) ? "on" : "")" href="@(b)?tab=@(Model.Tab)&group=@(Model.Group)&From=@(y)-01&To=@(y)-12@(otherQ)">@label (@y)</a> }
+            @if (Model.Tab != "matrix") { <a class="@(f.All ? "on" : "")" href="@(b)?tab=@(Model.Tab)&group=@(Model.Group)&All=true@(otherQ)">All dates</a> }
+        </div>
+        <span class="small text-muted">@name · by REQ DATE@(Model.Tab == "matrix" ? " · up to 24 months" : "")</span>
+        @if (Model.Tab != "reports") { <a class="btn btn-sm btn-primary ms-auto" href="@(b)?tab=@(Model.Tab)&group=@(Model.Group)@(fq)&export=true">Download Excel</a> }
+    </div>
+
+    @if (Model.Tab == "size")
+    {
+        <div class="oa-group"><span>Group by</span>@foreach (var (key, label) in groups) { <a class="@(key == Model.Group ? "on" : "")" href="@(b)?tab=size&group=@key@(fq)">@label</a> }</div>
+    }
+
+    <partial name="_Visual" model="Model" />
+
+    @if (Model.Tab == "reports")
+    {
+        var slug = OrderBookRules.Slug(Model.Region);
+        var reports = new (string Key, string Name, string About, string Color)[]
+        {
+            ("status", "Order status", "Not started, in production, ready, shipped and cancelled.", "#6366f1"),
+            ("loading", "Required-date loading", "Orders, pieces and minutes by month and factory.", "#06b6d4"),
+            ("category", "Category workload", "Pieces, SMV and minutes by category.", "#8b5cf6"),
+            ("ontime", "On-time delivery by category", "Shipped on time or late, and average days late.", "#10b981"),
+            ("size", "Order-size concentration", "Quantity ranges by category, model, PO and location.", "#f59e0b"),
+            ("complexity", "Garment complexity", "Pieces by SMV band for each main category.", "#ec4899"),
+            ("matrix", "Model by month", "Model, colour, factory and line across the months.", "#2563eb"),
+        };
+        var summaryYear = (f.From ?? Model.Today.Year.ToString()).Substring(0, 4);
+        <div class="or-all">
+            <div><b>All analysis reports in one Excel file</b><span>Seven sheets, using the filters above.</span></div>
+            <a class="btn btn-light" href="@(b)?tab=reports@(fq)&export=true">⇩ Download all</a>
+        </div>
+        <div class="or-grid">
+            @foreach (var x in reports)
+            {
+                <div class="or-card" style="--c:@x.Color">
+                    <h6>@x.Name</h6>
+                    <p>@x.About</p>
+                    <div><a class="or-get" href="@(b)?tab=@x.Key&group=hier@(fq)&export=true">⇩ Excel</a><a href="@(b)?tab=@x.Key@(fq)">View ›</a></div>
+                </div>
+            }
+        </div>
+        <h6 class="or-h">Order book files <small>(these use their own screen's rules, not the filters above)</small></h6>
+        <div class="or-grid">
+            <div class="or-card" style="--c:#0f766e">
+                <h6>Full order book</h6>
+                <p>Every order and every column of the order book sheet, all dates.</p>
+                <div><a class="or-get" href="/OrderBook/@slug/Export?Tab=All&From=&To=">⇩ Excel</a><a href="/OrderBook/@slug?Tab=All">View ›</a></div>
+            </div>
+            <div class="or-card" style="--c:#dc2626">
+                <h6>Open orders</h6>
+                <p>Everything not yet shipped.</p>
+                <div><a class="or-get" href="/OrderBook/@slug/Export?Tab=Open">⇩ Excel</a><a href="/OrderBook/@slug?Tab=Open">View ›</a></div>
+            </div>
+            <div class="or-card" style="--c:#16a34a">
+                <h6>Shipped orders</h6>
+                <p>All fully shipped orders.</p>
+                <div><a class="or-get" href="/OrderBook/@slug/Export?Tab=Shipped&From=&To=">⇩ Excel</a><a href="/OrderBook/@slug?Tab=Shipped">View ›</a></div>
+            </div>
+            <div class="or-card" style="--c:#64748b">
+                <h6>Yearly summary</h6>
+                <p>Totals by month, category and factory for @summaryYear. On screen; print to PDF.</p>
+                <div><a href="/OrderBook/@slug/Summary?year=@summaryYear">View ›</a></div>
+            </div>
+        </div>
+    }
+    else if (chart && t.Total != null && t.Band is { } band)
+    {
+        var counts = Enumerable.Range(band.From, band.Count).Select(i => (Label: t.Heads[i], N: Convert.ToInt64(t.Total[i] ?? 0))).ToList();
+        var max = Math.Max(1L, counts.Max(c => c.N));
+        <div class="oa-chart">
+            <h6>Orders by quantity range</h6>
+            @foreach (var c in counts)
+            {
+                <div><span>@c.Label</span><p><i style="width:@((100.0 * c.N / max).ToString("0.#", inv))%"></i></p><b>@c.N.ToString("N0")</b></div>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="oa-wrap">
+            <table>
+                <thead>
+                    @if (t.Band is { } head)
+                    {
+                        <tr>
+                            @for (var i = 0; i < head.From; i++) { <th rowspan="2" class="@Css(i)">@t.Heads[i]</th> }
+                            <th colspan="@head.Count" class="band">@head.Text</th>
+                            @for (var i = head.From + head.Count; i < t.Heads.Count; i++) { <th rowspan="2" class="@Css(i)">@t.Heads[i]</th> }
+                        </tr>
+                        <tr class="sub">@for (var i = head.From; i < head.From + head.Count; i++) { <th class="n">@t.Heads[i]</th> }</tr>
+                    }
+                    else
+                    {
+                        <tr>@for (var i = 0; i < t.Heads.Count; i++) { <th class="@Css(i)">@t.Heads[i]</th> }</tr>
+                    }
+                </thead>
+                <tbody>
+                    @{ object?[]? previous = null; var groupNo = -1; }
+                    @foreach (var row in t.Rows)
+                    {
+                        // repeated labels are left blank, like a pivot table
+                        var same = previous != null;
+                        if (previous == null || !Equals(previous[0], row[0])) { groupNo++; }
+                        <tr class="g@(groupNo % 6) @(previous != null && !Equals(previous[0], row[0]) ? "first" : "")">
+                            @for (var i = 0; i < row.Length; i++)
+                            {
+                                same = same && i < t.Labels - 1 && Equals(previous![i], row[i]);
+                                var text = i < t.Labels && same ? "" : i < t.Labels ? row[i]?.ToString() ?? "" : Show(row[i]);
+                                <td class="@Css(i) @(t.Heat.Contains(i) && row[i] != null ? "heat" : "") @(row[i] == null ? "nil" : "") @(i == 0 ? "lead" : "")" style="@Fill(i, row[i])">@if (i == badgeAt && text.Length > 0) { <span class="oa-badge" style="--h:@Hue(text)">@text</span> } else if (t.Heat.Contains(i) && row[i] != null) { <span class="oa-chip">@text</span> } else { @text }</td>
+                            }
+                        </tr>
+                        previous = row;
+                    }
+                    @if (t.Rows.Count == 0) { <tr><td colspan="@t.Heads.Count" class="text-muted text-center py-4">No orders for this choice.</td></tr> }
+                </tbody>
+                @if (t.Total != null && t.Rows.Count > 0)
+                {
+                    <tfoot><tr>@for (var i = 0; i < t.Total.Length; i++) { <td class="@Css(i)">@(i < t.Labels ? t.Total[i] : Show(t.Total[i]))</td> }</tr></tfoot>
+                }
+            </table>
+        </div>
+    }
+    @if (t.Note != null) { <div class="small text-muted mt-2">@t.Note</div> }
+</div>

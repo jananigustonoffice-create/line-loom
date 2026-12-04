@@ -1,0 +1,63 @@
+@model LineLoom.Controllers.FactoryDetailVm
+@{
+    var f = Model.Factory; var back = $"/Factories?open={f.Id}";
+    string J(object o) => System.Text.Json.JsonSerializer.Serialize(o, new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase });
+    var nextNo = (Model.Lines.Count + 1).ToString("00");
+}
+<div data-title="@f.Name"></div>
+<div class="row g-3 mb-3">
+    @foreach (var (k, v) in new[] {
+        ("Code", f.Code), ("Cluster / location", $"{f.Cluster?.Name ?? "--"} · {f.Location ?? "--"}"),
+        ("Default efficiency", $"{f.DefaultEfficiency:0.#}% · {f.EfficiencyMode}"), ("Working days", Model.WorkingDays),
+        ("Sewing lines", Model.Lines.Count.ToString()), ("Operators", Model.Lines.Sum(l => l.Line.DefaultOperators).ToString("N0")),
+        ("UoM (sewing)", Model.SewingUom ?? "Pieces"), ("Upcoming holidays", Model.Upcoming.Count == 0 ? "None" : string.Join(" · ", Model.Upcoming.Select(h => $"{h.Date:dd-MM-yyyy} {h.Name}"))) })
+    {
+        <div class="col-6 col-md-3"><div class="small text-muted">@k</div><b>@v</b></div>
+    }
+</div>
+<div class="d-flex flex-wrap gap-2 mb-2">
+    <a class="btn btn-sm btn-outline-secondary" href="/Factories/Shift/@f.Id">Operators / Shift setup</a>
+    <a class="btn btn-sm btn-outline-secondary" href="/Factories/Efficiency/@f.Id">Map Product Efficiency</a>
+    <a class="btn btn-sm btn-outline-secondary" href="/Board?factory=@f.Id">Line Level Board</a>
+    <a class="btn btn-sm btn-outline-secondary" href="/Config">Efficiency &amp; working days (Config)</a>
+    <span class="flex-grow-1"></span>
+    @if (Model.CanEdit) { <button type="button" class="btn btn-sm btn-primary" data-line-edit="@J(new { id = "", name = $"Line {nextNo}", code = $"L{nextNo}", floor = Model.Lines.FirstOrDefault()?.Floor ?? "Ground Floor", section = "Section 1", operators = 25, hours = 10 })">+ Add line</button> }
+</div>
+@if (Model.CanEdit)
+{
+    <form method="post" action="/Factories/SaveLine" id="lineForm" class="card-lite d-none mb-2">
+        @Html.AntiForgeryToken()<input type="hidden" name="factoryId" value="@f.Id" /><input type="hidden" name="id" /><input type="hidden" name="returnUrl" value="@back" />
+        <b id="lineFormTitle" class="d-block mb-2">Add line</b>
+        <div class="row g-2">
+            <div class="col-md-3"><label class="small text-muted">Line name<input name="name" class="form-control form-control-sm" required maxlength="200" /></label></div>
+            <div class="col-md-2"><label class="small text-muted">Code<input name="code" class="form-control form-control-sm text-uppercase" required maxlength="30" /></label></div>
+            <div class="col-md-2"><label class="small text-muted">Floor<input name="floor" class="form-control form-control-sm" list="floorsDl" /></label></div>
+            <div class="col-md-2"><label class="small text-muted">Section<input name="section" class="form-control form-control-sm" /></label></div>
+            <div class="col-md-1"><label class="small text-muted">Operators<input name="operators" type="number" min="1" class="form-control form-control-sm" required /></label></div>
+            <div class="col-md-2"><label class="small text-muted">Working hours / day<input name="hours" type="number" min="0.5" max="24" step="0.5" class="form-control form-control-sm" required /></label></div>
+        </div>
+        <datalist id="floorsDl">@foreach (var fl in Model.Floors) { <option value="@fl"></option> }</datalist>
+        <div class="d-flex justify-content-between align-items-center mt-2">
+            <span class="small text-muted">These are the defaults. Day-by-day changes are made in Operators / Shift setup. Strips on the line re-flow when you save.</span>
+            <div class="d-flex gap-2"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="this.closest('form').classList.add('d-none')">Cancel</button><button class="btn btn-sm btn-primary">Save</button></div>
+        </div>
+    </form>
+}
+<div class="table-wrap" style="max-height:45vh"><table class="table table-sm align-middle mb-0 no-stack">
+    <thead><tr><th>Floor</th><th>Section</th><th>Code</th><th>Line</th><th>Operators</th><th>Hours / day</th><th>Planned strips</th><th></th></tr></thead>
+    <tbody>
+    @foreach (var r in Model.Lines)
+    {
+        var l = r.Line;
+        <tr><td>@r.Floor</td><td>@r.Section</td><td>@l.Code</td><td><b>@l.Name</b></td><td>@l.DefaultOperators</td><td>@l.DefaultHours.ToString("0.#")</td>
+            <td>@if (r.Strips > 0) { <a href="/Board?factory=@f.Id">@r.Strips</a> } else { <text>0</text> }</td>
+            <td class="text-end text-nowrap">@if (Model.CanEdit)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-line-edit="@J(new { id = l.Id, name = l.Name, code = l.Code, floor = r.Floor, section = r.Section, operators = l.DefaultOperators, hours = l.DefaultHours })">Edit</button>
+                    <form method="post" action="/Factories/DeleteLine" class="d-inline" data-confirm="@(r.Strips > 0 ? $"{l.Name} has {r.Strips} planned strips. Unload or move them on the Line Level Board first." : $"Delete {l.Name}? It will be removed from {f.Name}.")">
+                        @Html.AntiForgeryToken()<input type="hidden" name="id" value="@l.Id" /><input type="hidden" name="returnUrl" value="@back" />
+                        <button class="btn btn-sm btn-outline-danger" @(r.Strips > 0 ? "disabled title=\"The line has planned strips — move or unload them first\"" : "")>Delete</button></form>
+                }</td></tr>
+    }
+    @if (Model.Lines.Count == 0) { <tr><td colspan="8" class="empty">No lines yet.@(Model.CanEdit ? " Use + Add line." : "")</td></tr> }
+    </tbody></table></div>

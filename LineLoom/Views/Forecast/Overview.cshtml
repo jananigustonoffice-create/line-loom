@@ -1,0 +1,102 @@
+@model LineLoom.Controllers.ForecastVm
+@using LineLoom.Domain
+@using LineLoom.Services
+@using System.Globalization
+@{
+    ViewData["Title"] = OrderBookRules.Title(Model.Region).Replace("Order Book", "Forecast") + " — forecast vs actual";
+    var b = "/Forecast/" + OrderBookRules.Slug(Model.Region);
+    var canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "orders.edit");
+    static string K(decimal v) => Math.Abs(v) >= 1_000_000 ? (v / 1_000_000).ToString("0.##", CultureInfo.InvariantCulture) + "M" : Math.Abs(v) >= 10_000 ? (v / 1000).ToString("0.#", CultureInfo.InvariantCulture) + "K" : v.ToString("N0");
+    string Pct(decimal a, decimal d) => d > 0 ? (100 * a / d).ToString("0") + " %" : "–";
+    var ms = Model.Months;
+    var tBud = ms.Sum(m => m.Budget ?? 0); var tFc = ms.Sum(m => m.FcMin); var tRec = ms.Sum(m => m.RecMin); var tBook = ms.Sum(m => m.BookedMin); var tProd = ms.Sum(m => m.ProdMin);
+    var tFcPcs = ms.Sum(m => m.FcPcs); var tRecPcs = ms.Sum(m => m.RecPcs);
+    var max = Math.Max(1m, ms.Max(m => Math.Max(Math.Max(m.FcMin, m.RecMin), Math.Max(m.ProdMin, m.Budget ?? 0))));
+    string W(decimal v) => (100 * v / max).ToString("0.#", CultureInfo.InvariantCulture);
+    // Colour only finished months; a month still running (or ahead) stays neutral.
+    string Tone(decimal a, decimal d, bool done) => !done ? "open" : a >= d ? "good" : a >= d * 0.8m ? "near" : "low";
+    var versionId = Model.Stitched ? "" : Model.Version?.Id.ToString();
+}
+<partial name="_FcNav" model="@((Model.Region, "vs"))" />
+@if (canEdit && Model.Uploads.Any()) { <form id="fcNext" method="post" action="@(b + "/NextMonth")">@Html.AntiForgeryToken()</form> }
+
+@if (!Model.Uploads.Any())
+{
+    <div class="card-lite text-center py-5" style="max-width:760px">
+        <h5>No buyer forecast yet</h5>
+        <p class="text-muted mb-3">Start the first forecast in the system and type or paste the buyer's quantities, or load your <i>Forecast vs Actual</i> workbook once. The system keeps every dated buyer forecast, works out the minutes with your SMVs and compares them with the orders and production already in the @OrderBookRules.Title(Model.Region).</p>
+        @if (canEdit) { <a class="btn btn-primary" href="@b/Models">Enter a forecast in the system</a> <a class="btn btn-outline-secondary" href="@b/Upload">Load the old workbook</a> } else { <div class="small text-muted">Ask a planner to upload the buyer forecast.</div> }
+    </div>
+}
+else
+{
+<form method="get" class="toolbar">
+    <select name="year" class="form-select form-select-sm" onchange="this.form.submit()" aria-label="Year">@foreach (var y in Model.Years) { <option value="@y" selected="@(y == Model.Year)">@y</option> }</select>
+    <select name="version" class="form-select form-select-sm" style="max-width:360px" onchange="this.form.submit()" aria-label="Forecast version">
+        <option value="" selected="@Model.Stitched">Latest forecast for each month</option>
+        @foreach (var u in Model.Uploads) { <option value="@u.Id" selected="@(!Model.Stitched && Model.Version?.Id == u.Id)">Forecast of @u.SnapshotDate.ToString("dd-MMM-yyyy") (@u.FirstMonth.ToString("MMM yy") – @u.LastMonth.ToString("MMM yy"))</option> }
+    </select>
+    <span class="small text-muted">All figures in sewing minutes (pcs × SMV) · actuals come from the order book, cancelled orders excluded</span>
+    <span class="flex-grow-1"></span>
+    <a class="btn btn-sm btn-outline-success" href="@b/Export?kind=overview&year=@Model.Year&version=@versionId">Export Excel</a>
+    @if (canEdit) { <button type="submit" form="fcNext" class="btn btn-sm btn-success">➕ Add next month (@Model.Uploads.Max(u => u.FirstMonth).AddMonths(1).ToString("MMM yyyy", CultureInfo.InvariantCulture))</button> }
+</form>
+
+<div class="ob-kpis">
+    <div class="ob-kpi" style="--d:#64748b;--d2:#94a3b8"><div class="k"><i style="--d:#64748b"></i>Budget @Model.Year</div><div class="v">@K(tBud)</div><div class="s">minutes@(tBud == 0 ? " · not entered yet" : "")</div></div>
+    <div class="ob-kpi" style="--d:#8b5cf6;--d2:#6366f1"><div class="k"><i style="--d:#8b5cf6"></i>Buyer forecast</div><div class="v">@K(tFc)</div><div class="s">@K(tFcPcs) pcs · minutes</div></div>
+    <div class="ob-kpi" style="--d:#3b82f6;--d2:#06b6d4"><div class="k"><i style="--d:#3b82f6"></i>Orders received</div><div class="v">@K(tRec)</div><div class="ob-bar" style="--p:@(tFc > 0 ? Math.Min(100, Math.Round(100 * tRec / tFc)) : 0)%;--c:#3b82f6"><b></b></div><div class="s">@Pct(tRec, tFc) of forecast · @K(tRecPcs) pcs</div></div>
+    <div class="ob-kpi" style="--d:#f59e0b;--d2:#f97316"><div class="k"><i style="--d:#f59e0b"></i>Booked for delivery</div><div class="v">@K(tBook)</div><div class="s">by required month · @Pct(tBook, tFc) of forecast</div></div>
+    <div class="ob-kpi" style="--d:#14b8a6;--d2:#10b981"><div class="k"><i style="--d:#14b8a6"></i>Produced</div><div class="v">@K(tProd)</div><div class="ob-bar" style="--p:@(tFc > 0 ? Math.Min(100, Math.Round(100 * tProd / tFc)) : 0)%;--c:#14b8a6"><b></b></div><div class="s">@Pct(tProd, tFc) of forecast@(tBud > 0 ? " · " + Pct(tProd, tBud) + " of budget" : "")</div></div>
+</div>
+
+<form method="post" action="@b/Budget">
+@Html.AntiForgeryToken()
+<input type="hidden" name="year" value="@Model.Year" />
+<div class="card-lite p-0 mb-3">
+<div class="table-wrap">
+<table class="table table-sm align-middle mb-0 fc-table fcm fc-va">
+    <thead>
+    <tr class="fcm-band">
+        <th>Period</th><th class="g-bud">Plan</th><th class="g-fc" colspan="3">Buyer forecast</th><th class="g-ord" colspan="3">Orders</th><th class="g-prod" colspan="2">Production</th>
+    </tr>
+    <tr>
+        <th>Month</th>
+        <th class="text-end fc-sepl" title="Typed once a year, like the Budget column of the Year plan sheet">Budget (min)</th>
+        <th class="text-end fc-sepl">Forecast pcs</th><th class="text-end">Forecast (min)</th><th>Forecast of</th>
+        <th class="text-end fc-sepl" title="Orders received in the month (RECEVIED DATE)">Received (min)</th><th class="text-end" title="Received ÷ forecast">Received %</th>
+        <th class="text-end" title="Orders whose REQ DATE falls in the month">Booked (min)</th>
+        <th class="text-end fc-sepl" title="Pieces produced in the month × SMV">Produced (min)</th><th class="text-end" title="Produced ÷ forecast">Produced %</th>
+    </tr>
+    </thead>
+    <tbody>
+    @foreach (var m in ms)
+    {
+        <tr class="@(m.Current ? "fc-now" : m.Past ? "" : "fc-future")">
+            <td class="fw-semibold fc-month">@m.Month.ToString("MMMM", CultureInfo.InvariantCulture)@if (m.Current) { <span class="fc-tag">this month</span> }</td>
+            <td class="text-end fc-sepl">@if (canEdit) { <input name="minutes" class="form-control form-control-sm text-end fc-in" value="@(m.Budget?.ToString("0", CultureInfo.InvariantCulture))" inputmode="numeric" aria-label="Budget @m.Month.ToString("MMMM yyyy", CultureInfo.InvariantCulture)" /> } else { @(m.Budget?.ToString("N0") ?? "–") }</td>
+            <td class="text-end fc-sepl">@(m.FcPcs > 0 ? m.FcPcs.ToString("N0") : "–")</td>
+            <td class="text-end fc-bar" style="--w:@W(m.FcMin)%;--c:#8b5cf6">@(m.FcMin > 0 ? m.FcMin.ToString("N0") : "–")</td>
+            <td class="small text-muted">@(m.FcSnapshot?.ToString("dd-MMM-yy", CultureInfo.InvariantCulture) ?? "")</td>
+            <td class="text-end fc-bar fc-sepl" style="--w:@W(m.RecMin)%;--c:#3b82f6">@(m.RecMin > 0 ? m.RecMin.ToString("N0") : "–")</td>
+            <td class="text-end">@if (m.FcMin > 0 && m.RecMin > 0) { <span class="fc-pct @Tone(m.RecMin, m.FcMin, m.Past && !m.Current)">@Pct(m.RecMin, m.FcMin)</span> } else { <text>–</text> }</td>
+            <td class="text-end">@(m.BookedMin > 0 ? m.BookedMin.ToString("N0") : "–")</td>
+            <td class="text-end fc-bar fc-sepl" style="--w:@W(m.ProdMin)%;--c:#14b8a6">@(m.ProdMin > 0 ? m.ProdMin.ToString("N0") : "–")</td>
+            <td class="text-end">@if (m.FcMin > 0 && m.ProdMin > 0) { <span class="fc-pct @Tone(m.ProdMin, m.FcMin, m.Past && !m.Current)">@Pct(m.ProdMin, m.FcMin)</span> } else { <text>–</text> }</td>
+        </tr>
+    }
+    </tbody>
+    <tfoot><tr class="fw-bold ob-total">
+        <td>Total @Model.Year</td><td class="text-end fc-sepl">@(tBud > 0 ? tBud.ToString("N0") : "–")</td><td class="text-end fc-sepl">@tFcPcs.ToString("N0")</td><td class="text-end">@tFc.ToString("N0")</td><td></td>
+        <td class="text-end fc-sepl">@tRec.ToString("N0")</td><td class="text-end">@Pct(tRec, tFc)</td><td class="text-end">@tBook.ToString("N0")</td><td class="text-end fc-sepl">@tProd.ToString("N0")</td><td class="text-end">@Pct(tProd, tFc)</td>
+    </tr></tfoot>
+</table>
+</div>
+</div>
+@if (canEdit) { <div class="d-flex align-items-center gap-3 mb-3"><button class="btn btn-sm btn-primary">Save budget @Model.Year</button><span class="small text-muted">Type the monthly budget in minutes; leave a month empty if there is none.</span></div> }
+</form>
+<div class="small text-muted mb-4">
+    <b>How to read this:</b> the forecast comes from the buyer's ETD forecast (minutes = pcs × SMV). <b>Received</b> is what the buyer has actually ordered in that month, <b>Booked for delivery</b> is what is due in that month, <b>Produced</b> is what the lines sewed.
+    For each month the most recent buyer forecast that covers it is used; pick one forecast date above to see how that single forecast compares with what really happened.
+</div>
+}

@@ -1,0 +1,17 @@
+@* Sub-navigation shared by every Forecast page. Model: (region, active key). *@
+@model (LineLoom.Domain.OrderBookRegion Region, string Active)
+@{
+    var b = "/Forecast/" + LineLoom.Domain.OrderBookRules.Slug(Model.Region);
+    var canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "orders.edit");
+    var other = Model.Region == LineLoom.Domain.OrderBookRegion.SL ? LineLoom.Domain.OrderBookRegion.International : LineLoom.Domain.OrderBookRegion.SL;
+    var pages = new List<(string Key, string Label, string Href)> { ("dash", "Dashboard", "/BookDashboard/" + LineLoom.Domain.OrderBookRules.Slug(Model.Region)), ("vs", "Forecast vs Actual", b), ("cat", "Category demand & lines", b + "/Categories"), ("models", "Buyer forecast models", b + "/Models") };
+    if (canEdit) pages.Add(("upload", "Upload buyer forecast", b + "/Upload"));
+}
+<div class="ob-nav">
+    @foreach (var p in pages)
+    {
+        <a class="@(p.Key == Model.Active ? "on" : "")" href="@p.Href">@p.Label</a>
+    }
+    <span class="flex-grow-1"></span>
+    <a class="ob-switch" href="/Forecast/@LineLoom.Domain.OrderBookRules.Slug(other)" title="Switch book">⇄ @LineLoom.Domain.OrderBookRules.Title(other).Replace("Order Book", "Forecast")</a>
+</div>

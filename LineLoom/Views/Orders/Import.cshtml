@@ -1,0 +1,51 @@
+@model LineLoom.Services.ImportResult?
+@{ ViewData["Title"] = "Import orders"; }
+<a href="/Orders" class="small">‹ Orders</a>
+<div class="card-lite mt-2" style="max-width:720px">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+        <h6 class="mb-0">Upload File</h6>
+        <a class="btn btn-sm btn-link fw-semibold" href="/Orders/ImportTemplate">Download Sample Template</a>
+    </div>
+    <div class="small text-muted mb-2">Only .xlsx files are supported</div>
+    <form method="post" enctype="multipart/form-data" id="upForm">
+        @Html.AntiForgeryToken()
+        <div id="drop" class="up-drop">
+            <div style="font-size:22px" aria-hidden="true">↑</div>
+            <input type="file" name="file" id="upFile" accept=".xlsx" class="d-none" />
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="upPick">Add From Computer</button>
+            <div class="small text-muted mt-2" id="upName">or drag and drop the files</div>
+        </div>
+        <div class="small text-muted mt-2">Columns: @string.Join(", ", LineLoom.Services.OrderImportService.Columns). One row per size; rows with the same Buyer + Style + Buyer PO + Color make one order. Dates as DD/MM/YYYY. Re-uploading updates existing orders.</div>
+        <div class="small text-muted mt-1">Every row is checked first. If any row has an error <strong>nothing is saved</strong> and all errors are listed below. Buyers and product types must already exist under Order Attributes.</div>
+        <div class="d-flex gap-2 mt-3">
+            <a class="btn btn-outline-secondary flex-grow-1" href="/Orders">@(Model is null ? "Cancel" : "Close")</a>
+            <button class="btn btn-primary" style="flex:2" id="upGo" disabled>Upload File</button>
+        </div>
+    </form>
+</div>
+@if (Model is { Success: true }) { <div class="alert alert-success" style="max-width:720px"><b>@Model.Created added, @Model.Updated updated</b> · <a href="/Orders">View orders</a></div> }
+@if (Model is { Success: false })
+{
+    <div class="table-wrap" style="max-width:720px"><table class="table table-sm mb-0"><thead><tr><th style="width:90px">Row</th><th>Problem</th></tr></thead><tbody>
+    @foreach (var e in Model.Errors) { <tr><td>@(e.Row > 0 ? "Row " + e.Row : "")</td><td class="text-danger">@e.Message</td></tr> }
+    </tbody></table></div>
+}
+@section Scripts {
+<script>
+(() => {
+    const file = document.getElementById('upFile'), drop = document.getElementById('drop'), go = document.getElementById('upGo'), name = document.getElementById('upName');
+    const pick = f => {
+        if (!f) return;
+        if (!/\.xlsx$/i.test(f.name)) { name.textContent = 'Only .xlsx files are supported'; name.classList.add('text-danger'); go.disabled = true; return; }
+        const dt = new DataTransfer(); dt.items.add(f); file.files = dt.files;
+        name.textContent = f.name; name.classList.remove('text-danger'); go.disabled = false;
+    };
+    document.getElementById('upPick').addEventListener('click', () => file.click());
+    file.addEventListener('change', () => pick(file.files[0]));
+    ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('on'); }));
+    ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('on'); }));
+    drop.addEventListener('drop', e => pick(e.dataTransfer.files[0]));
+    document.getElementById('upForm').addEventListener('submit', () => { go.disabled = true; go.textContent = 'Uploading…'; });
+})();
+</script>
+}

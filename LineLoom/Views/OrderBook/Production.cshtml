@@ -1,0 +1,81 @@
+@model LineLoom.Controllers.OrderBookProductionVm
+@using LineLoom.Domain
+@{
+    ViewData["Title"] = "Production & shipping update";
+    var f = Model.F; var m = Model.Month;
+    var b = "/OrderBook/" + OrderBookRules.Slug(Model.Region);
+    var ret = Context.Request.Path + Context.Request.QueryString;
+    var canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "orders.edit");
+    var today = LineLoom.Services.Clock.Today;
+}
+<partial name="_BookNav" model="@((Model.Region, "prod"))" />
+<div class="small text-muted mb-2">Enter the pieces each order sewed in <b>@m.ToString("MMMM yyyy")</b> and any shipments. This replaces typing into the month columns of the workbook — totals, balances and minutes update automatically.</div>
+
+<form method="get" class="toolbar" data-autosubmit title="Filters apply automatically">
+    <div><label class="form-label small mb-0">Production month</label><input type="month" name="pm" class="form-control form-control-sm" value="@m.ToString("yyyy-MM")" /></div>
+    <input name="Q" class="form-control form-control-sm" placeholder="Search PO, model…" value="@f.Q" style="width:180px" />
+    <select name="Factory" class="form-select form-select-sm"><option value="">Factory</option>@foreach (var s in Model.Factories) { <option selected="@(f.Factory == s)">@s</option> }</select>
+    <select name="Location" class="form-select form-select-sm"><option value="">Line / location</option>@foreach (var s in Model.Locations) { <option selected="@(f.Location == s)">@s</option> }</select>
+    <select name="Segment" class="form-select form-select-sm"><option value="">Segment</option>@foreach (var s in Model.Segments) { <option selected="@(f.Segment == s)">@s</option> }</select>
+    <partial name="_MonthRange" model="@((f, Model.Years))" />
+    <label class="form-check-label small d-flex align-items-center gap-1"><input type="checkbox" class="form-check-input" name="Backlog" value="true" checked="@f.Backlog" /> Backlog only</label>
+    <button class="btn btn-sm btn-outline-primary">Show</button>
+    <a class="btn btn-sm btn-link" href="@b/Production?pm=@m.ToString("yyyy-MM")">Clear</a>
+</form>
+
+<form method="post" action="@b/Production" id="prodForm">
+    @Html.AntiForgeryToken()<input type="hidden" name="pm" value="@m.ToString("yyyy-MM")" /><input type="hidden" name="returnUrl" value="@ret" />
+    <div class="table-wrap ob-table">
+        <table class="table table-sm align-middle mb-0">
+            <thead><tr><th>Location</th><th>MIE PO</th><th>Model</th><th>Colour</th><th>Req date</th><th>Prod due</th><th class="text-end">Qty</th>
+                <th class="text-end">Produced before</th><th class="text-end" style="width:120px">Sewn in @m.ToString("MMM")</th><th class="text-end">To be sew</th>
+                <th class="text-end" style="width:110px">Shipped qty</th><th style="width:150px">Ship date</th></tr></thead>
+            <tbody>
+            @{ var i = 0; }
+            @foreach (var e in Model.Page.Items)
+            {
+                var cur = e.Months.FirstOrDefault(x => x.Month == m)?.Qty ?? 0;
+                var before = e.ProducedQty - cur;
+                <tr data-qty="@e.Qty" data-before="@before">
+                    <td>@e.Location</td><td><a href="@b/Edit/@e.Id?returnUrl=@Uri.EscapeDataString(ret)">@e.MiePo</a></td><td>@e.Model</td><td>@e.Colour</td>
+                    <td>@e.RequiredDate?.ToString("dd-MMM-yy")</td>
+                    <td class="@(e.IsBacklog(today) ? "text-danger fw-semibold" : "")">@e.ProductionDue?.ToString("dd-MMM-yy")</td>
+                    <td class="text-end">@e.Qty.ToString("N0")</td><td class="text-end">@before.ToString("N0")</td>
+                    <td><input type="hidden" name="rows[@i].Id" value="@e.Id" /><input type="number" min="0" name="rows[@i].MonthQty" value="@cur" class="form-control form-control-sm text-end ob-in" disabled="@(!canEdit)" /></td>
+                    <td class="text-end ob-left">@Math.Max(0, e.Qty - e.ProducedQty).ToString("N0")</td>
+                    <td><input type="number" min="0" name="rows[@i].Shipped" value="@e.ShippedQty" class="form-control form-control-sm text-end" disabled="@(!canEdit)" /></td>
+                    <td><input type="date" name="rows[@i].ShipDate" value="@e.ShipDate?.ToString("yyyy-MM-dd")" class="form-control form-control-sm" disabled="@(!canEdit)" /></td>
+                </tr>
+                i++;
+            }
+            @if (Model.Page.Total == 0) { <tr><td colspan="12" class="empty">Nothing open to update for these filters.</td></tr> }
+            </tbody>
+        </table>
+    </div>
+    @if (canEdit && Model.Page.Total > 0)
+    {
+        <div class="ob-savebar"><span class="small text-muted" id="prodDirty">No changes yet.</span><button class="btn btn-primary">Save @Model.Page.Items.Count rows on this page</button></div>
+    }
+</form>
+<partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />
+
+@section Scripts {
+<script>
+(() => {
+    const form = document.getElementById('prodForm'), dirty = document.getElementById('prodDirty');
+    if (!form || !dirty) return;
+    const changed = new Set();
+    form.addEventListener('input', e => {
+        const tr = e.target.closest('tr'); if (!tr) return;
+        changed.add(tr);
+        if (e.target.classList.contains('ob-in')) {
+            const left = Math.max(0, +tr.dataset.qty - +tr.dataset.before - (+e.target.value || 0));
+            tr.querySelector('.ob-left').textContent = left.toLocaleString();
+        }
+        dirty.textContent = `${changed.size} row(s) changed — remember to save.`;
+    });
+    window.addEventListener('beforeunload', e => { if (changed.size && !form.dataset.submitting) { e.preventDefault(); e.returnValue = ''; } });
+    form.addEventListener('submit', () => form.dataset.submitting = '1');
+})();
+</script>
+}

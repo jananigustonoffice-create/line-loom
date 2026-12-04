@@ -1,0 +1,436 @@
+@model LineLoom.Services.MgmtResult
+@using System.Globalization
+@{
+    ViewData["Title"] = "Management Dashboard"; ViewData["Hero"] = false;
+    var factories = (List<LineLoom.Domain.Factory>)ViewBag.Factories; Guid? factory = ViewBag.Factory; int weeks = ViewBag.Weeks;
+    string F(decimal v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+    var hour = DateTime.Now.Hour; var greet = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+    var hs = Model.HealthScore; var hsTone = hs >= 80 ? "ok" : hs >= 60 ? "warn" : "bad"; var hsWord = hs >= 80 ? "Healthy" : hs >= 60 ? "Needs attention" : "At risk";
+    var urgent = Model.Decisions.Count(d => d.Severity >= 3);
+    var kpiIcons = new Dictionary<string, string>
+    {
+        ["book"] = "<path d='M12 3 3 7.5v9L12 21l9-4.5v-9z'/><path d='M3 7.5 12 12l9-4.5M12 12v9'/>",
+        ["otd"] = "<path d='M3 7h11v9H3zM14 10h4l3 3v3h-7'/><circle cx='7' cy='18' r='1.8'/><circle cx='17' cy='18' r='1.8'/>",
+        ["util"] = "<path d='M4 18a8 8 0 1 1 16 0'/><path d='m12 18 4-6'/>",
+        ["eff"] = "<path d='m3 17 6-6 4 4 8-8'/><path d='M15 7h6v6'/>",
+        ["tna"] = "<path d='M12 3 2 20h20z'/><path d='M12 10v4M12 17h.01'/>",
+    };
+}
+<div class="hero mg-hero">
+    <div>
+        <div class="hello">@greet, @User.Identity!.Name</div>
+        <div class="sub">@DateTime.Now.ToString("dddd, d MMMM yyyy") · the business at a glance, and the calls only you can make</div>
+        <div class="d-flex gap-2 mt-3 flex-wrap">
+            <span class="pill-hero"><b>@urgent</b> urgent decision@(urgent == 1 ? "" : "s")</span>
+            <span class="pill-hero"><b>@Model.Decisions.Count(d => d.Severity > 0)</b> items to review</span>
+        </div>
+    </div>
+    <div class="mg-score" title="Composite of on-time delivery (40%), capacity use (25%), efficiency vs plan (20%) and critical TnA discipline (15%)">
+        <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle cx="60" cy="60" r="50" class="trk" />
+            <circle cx="60" cy="60" r="50" class="val @hsTone" stroke-dasharray="@F(314.16m * hs / 100) 314.16" transform="rotate(-90 60 60)" />
+        </svg>
+        <div class="mg-score-txt"><b>@hs</b><small>Health score</small><span class="mg-score-word">@hsWord</span></div>
+    </div>
+</div>
+
+<form method="get" class="toolbar">
+    <select name="factory" class="form-select form-select-sm" aria-label="Factory"><option value="">All factories</option>@foreach (var f in factories) { <option value="@f.Id" selected="@(f.Id == factory)">@f.Name</option> }</select>
+    <select name="weeks" class="form-select form-select-sm" aria-label="Horizon">@foreach (var w in new[] { 4, 8, 12 }) { <option value="@w" selected="@(w == weeks)">Next @w weeks</option> }</select>
+    <button class="btn btn-sm btn-outline-primary">Apply</button>
+    <a class="btn btn-sm btn-link" href="/Dashboards/Management">Clear</a>
+    <span class="flex-grow-1"></span>
+    <span class="small text-muted align-self-center">Updated @DateTime.Now.ToString("HH:mm")</span>
+    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="window.print()">Export as PDF</button>
+</form>
+
+<div class="stat-grid mg-kpis">
+    @foreach (var k in Model.Kpis)
+    {
+        <a class="stat @k.Tone" href="@k.Href">
+            <div class="ico"><svg viewBox="0 0 24 24">@Html.Raw(kpiIcons[k.Key])</svg></div>
+            <div class="k">@k.Label</div>
+            <div class="v">@k.Value</div>
+            <div class="mg-sub">@k.Sub</div>
+        </a>
+    }
+</div>
+
+<div class="row g-3">
+    @* ------------------------------------------------------------ decisions *@
+    <div class="col-xl-5">
+        <section class="card-lite h-100">
+            <h6>Decisions needed<span class="panel-count">@Model.Decisions.Count(d => d.Severity > 0)</span></h6>
+            <div class="mg-decisions">
+                @foreach (var d in Model.Decisions)
+                {
+                    <div class="mg-dec @d.Tone">
+                        <div class="mg-dec-ico">@(d.Tone == "bad" ? "!" : d.Tone == "warn" ? "▲" : d.Tone == "ok" ? "✓" : "i")</div>
+                        <div class="flex-grow-1">
+                            <div class="mg-dec-title">@d.Title</div>
+                            <div class="mg-dec-detail">@d.Detail</div>
+                        </div>
+                        <a class="btn btn-sm btn-outline-secondary mg-dec-btn" href="@d.Href">@d.Action →</a>
+                    </div>
+                }
+            </div>
+        </section>
+    </div>
+
+    @* ------------------------------------------------------------ capacity vs load *@
+    <div class="col-xl-7" id="capacity">
+        <section class="card-lite h-100">
+            <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+                <h6>Capacity vs load · standard hours (SAH) per week</h6>
+                <div class="mg-legend"><span><i class="sw cap"></i>Capacity</span><span><i class="sw load"></i>Planned load</span><span><i class="sw over"></i>Over capacity</span></div>
+            </div>
+            @{
+                var maxW = Math.Max(1, Model.Weeks.Select(w => Math.Max(w.CapacitySah, w.LoadSah)).DefaultIfEmpty(1).Max()) * 1.12m;
+                const int W = 640, H = 240, L = 44, B = 26, T = 22; var cw = (W - L - 8) / (decimal)Math.Max(1, Model.Weeks.Count);
+                decimal Y(decimal v) => H - B - (H - B - T) * v / maxW;
+            }
+            @if (Model.Weeks.All(w => w.CapacitySah == 0))
+            {
+                <div class="mg-empty">No working lines in scope — add lines and shift patterns to see capacity.</div>
+            }
+            else
+            {
+            <svg class="mg-chart" viewBox="0 0 @W @H" role="img" aria-label="Weekly capacity against planned load">
+                @for (var g = 0; g <= 4; g++)
+                {
+                    var v = maxW / 1.12m * g / 4; var y = Y(v);
+                    <line x1="@L" x2="@(W - 8)" y1="@F(y)" y2="@F(y)" class="grid" />
+                    @:<text x="@(L - 6)" y="@F(y + 3)" class="ax" text-anchor="end">@(v >= 1000 ? (v / 1000).ToString("0.#") + "k" : v.ToString("0"))</text>
+                }
+                @for (var i = 0; i < Model.Weeks.Count; i++)
+                {
+                    var w = Model.Weeks[i]; var x = L + cw * i; var bw = cw * .62m; var bx = x + (cw - bw) / 2;
+                    var over = w.LoadSah > w.CapacitySah && w.CapacitySah > 0;
+                    var tone = w.CapacitySah == 0 ? "" : w.Util > 100 ? "bad" : w.Util >= 80 ? "ok" : w.Util >= 60 ? "warn" : "bad";
+                    <g class="hit" data-tip="<b>Week of @w.Start.ToString("dd MMM")</b><br>Capacity @w.CapacitySah.ToString("N0") SAH<br>Load @w.LoadSah.ToString("N0") SAH<br>Utilisation @w.Util.ToString("0")%">
+                        <rect x="@F(x)" y="@T" width="@F(cw)" height="@(H - B - T)" class="hitbox" />
+                        <rect x="@F(bx)" y="@F(Y(w.CapacitySah))" width="@F(bw)" height="@F(Math.Max(0, H - B - Y(w.CapacitySah)))" rx="4" class="cap" />
+                        <rect x="@F(bx + bw * .22m)" y="@F(Y(Math.Min(w.LoadSah, w.CapacitySah > 0 ? w.CapacitySah : w.LoadSah)))" width="@F(bw * .56m)" height="@F(Math.Max(0, H - B - Y(Math.Min(w.LoadSah, w.CapacitySah > 0 ? w.CapacitySah : w.LoadSah))))" rx="3" class="load" />
+                        @if (over)
+                        {
+                            <rect x="@F(bx + bw * .22m)" y="@F(Y(w.LoadSah))" width="@F(bw * .56m)" height="@F(Math.Max(0, Y(w.CapacitySah) - Y(w.LoadSah) - 2))" rx="3" class="over" />
+                        }
+                        <text x="@F(x + cw / 2)" y="@F(Math.Min(Y(w.CapacitySah), Y(w.LoadSah)) - 6)" text-anchor="middle" class="val @tone">@(w.CapacitySah > 0 ? w.Util.ToString("0") + "%" : "—")</text>
+                        <text x="@F(x + cw / 2)" y="@(H - 8)" text-anchor="middle" class="ax">@w.Start.ToString("dd MMM")</text>
+                    </g>
+                }
+            </svg>
+            <div class="small text-muted">Capacity = available operator hours × factory target efficiency. 80–100% is the sweet spot; above is overtime risk, below is unsold capacity.</div>
+            }
+        </section>
+    </div>
+
+    @* ------------------------------------------------------------ can we take this order? *@
+    <div class="col-xl-5" id="simulator">
+        <section class="card-lite h-100 mg-sim">
+            <h6>Can we take this order?</h6>
+            <div class="small text-muted mb-2">Check a new enquiry against the free capacity already in the plan, before you say yes to the buyer.</div>
+            <form class="row g-2" id="simForm" onsubmit="return false">
+                <div class="col-4"><label class="form-label small mb-0" for="simQty">Quantity (pcs)</label><input id="simQty" type="number" min="1" class="form-control form-control-sm" value="5000" /></div>
+                <div class="col-4"><label class="form-label small mb-0" for="simSmv">SMV (min)</label><input id="simSmv" type="number" min="0.1" step="0.1" class="form-control form-control-sm" value="12" /></div>
+                <div class="col-4"><label class="form-label small mb-0" for="simDel">Delivery date</label><input id="simDel" type="date" class="form-control form-control-sm" value="@LineLoom.Services.Clock.Today.AddDays(42).ToString("yyyy-MM-dd")" /></div>
+            </form>
+            <div id="simVerdict" class="mg-verdict" aria-live="polite"></div>
+            <div class="table-wrap" style="box-shadow:none;max-height:220px"><table class="table table-sm mb-0 dash-table"><thead><tr><th>Option</th><th>Sewing ends</th><th class="text-end">Slack</th><th>Answer</th></tr></thead><tbody id="simRows"></tbody></table></div>
+            <div class="small text-muted mt-2">Uses free SAH over the next @weeks weeks and the @Model.BufferDays-day sewing-end buffer. Widen the horizon above to look further out.</div>
+        </section>
+    </div>
+
+    @* ------------------------------------------------------------ line x week heatmap *@
+    <div class="col-xl-7">
+        <section class="card-lite h-100">
+            <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+                <h6>Line loading heatmap<span class="panel-count">@Model.LineRows.Count lines</span></h6>
+                <div class="mg-legend"><span>0%</span><i class="mg-ramp"></i><span>100%</span><span><i class="sw over"></i>Over</span><span><i class="sw cap"></i>Closed</span></div>
+            </div>
+            @if (Model.LineRows.Count == 0)
+            {
+                <div class="mg-empty">No active lines in scope.</div>
+            }
+            else
+            {
+            <div class="mg-heat-wrap">
+                <table class="mg-heat">
+                    <thead><tr><th></th>@foreach (var w in Model.Weeks) { <th>@w.Start.ToString("dd MMM")</th> }</tr></thead>
+                    <tbody>
+                    @foreach (var ln in Model.LineRows)
+                    {
+                        <tr><th><span class="text-muted">@ln.Factory</span> @ln.Line</th>
+                        @for (var i = 0; i < ln.Util.Count; i++)
+                        {
+                            var u = ln.Util[i];
+                            var cls = u < 0 ? "off" : u > 100 ? "over" : u >= 60 ? "dark" : "";
+                            var a = u < 0 ? 0 : Math.Clamp(u, 0, 100) / 100m * .88m + .06m;
+                            var tipBody = u < 0 ? "No working time" : $"Load {ln.Load[i]:N0} / {ln.Cap[i]:N0} SAH ({u:0}%)";
+                            <td class="@cls" style="--a:@F(a)" data-tip="<b>@Html.Encode(ln.Factory) @Html.Encode(ln.Line) · week of @Model.Weeks[i].Start.ToString("dd MMM")</b><br>@tipBody"><span>@(u < 0 ? "" : u.ToString("0"))</span></td>
+                        }
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+            <div class="small text-muted mt-1">Pale cells are lines you can still sell; red cells need overtime or a re-plan.</div>
+            }
+        </section>
+    </div>
+
+    @* ------------------------------------------------------------ efficiency trend *@
+    <div class="col-xl-7" id="efficiency">
+        <section class="card-lite h-100">
+            <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+                <h6>Sewing efficiency · last 14 days</h6>
+                <div class="mg-legend"><span><i class="ln act"></i>Actual</span><span><i class="ln plan"></i>Planned</span></div>
+            </div>
+            @if (Model.Days.Count == 0)
+            {
+                <div class="mg-empty">No working days with capacity in the last two weeks.</div>
+            }
+            else
+            {
+                const int EW = 640, EH = 220, EL = 40, EB = 26, ET = 14;
+                var emax = Math.Max(100m, Model.Days.Max(d => Math.Max(d.ActualEff, d.PlannedEff)) * 1.1m);
+                var step = (EW - EL - 16) / (decimal)Math.Max(1, Model.Days.Count - 1);
+                decimal EX(int i) => EL + 8 + (Model.Days.Count == 1 ? (EW - EL - 16) / 2m : step * i);
+                decimal EY(decimal v) => EH - EB - (EH - EB - ET) * v / emax;
+                var act = string.Join(" ", Model.Days.Select((d, i) => $"{F(EX(i))},{F(EY(d.ActualEff))}"));
+                var pln = string.Join(" ", Model.Days.Select((d, i) => $"{F(EX(i))},{F(EY(d.PlannedEff))}"));
+                var area = $"{F(EX(0))},{EH - EB} {act} {F(EX(Model.Days.Count - 1))},{EH - EB}";
+                var lastD = Model.Days[^1];
+            <svg class="mg-chart" viewBox="0 0 @EW @EH" role="img" aria-label="Planned and actual sewing efficiency by day">
+                <defs><linearGradient id="mgArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="stop1" /><stop offset="1" class="stop2" /></linearGradient></defs>
+                @foreach (var g in new[] { 0m, 25m, 50m, 75m, 100m }.Where(g => g <= emax))
+                {
+                    <line x1="@EL" x2="@(EW - 8)" y1="@F(EY(g))" y2="@F(EY(g))" class="grid" />
+                    @:<text x="@(EL - 6)" y="@F(EY(g) + 3)" text-anchor="end" class="ax">@g%</text>
+                }
+                <polygon points="@area" fill="url(#mgArea)" />
+                <polyline points="@pln" class="ln-plan" />
+                <polyline points="@act" class="ln-act" />
+                @for (var i = 0; i < Model.Days.Count; i++)
+                {
+                    var d = Model.Days[i]; var hw = Model.Days.Count == 1 ? 40 : step / 2;
+                    <g class="hit" data-tip="<b>@d.Date.ToString("ddd dd MMM")</b><br>Actual @d.ActualEff.ToString("0.0")%<br>Planned @d.PlannedEff.ToString("0.0")%<br>@d.Produced.ToString("N0") of @d.Planned.ToString("N0") pcs">
+                        <rect x="@F(EX(i) - hw)" y="@ET" width="@F(hw * 2)" height="@(EH - EB - ET)" class="hitbox" />
+                        <line x1="@F(EX(i))" x2="@F(EX(i))" y1="@ET" y2="@(EH - EB)" class="xhair" />
+                        <circle cx="@F(EX(i))" cy="@F(EY(d.ActualEff))" r="4" class="dot" />
+                        @if (i % Math.Max(1, Model.Days.Count / 7) == 0 || i == Model.Days.Count - 1)
+                        {
+                            @:<text x="@F(EX(i))" y="@(EH - 8)" text-anchor="middle" class="ax">@d.Date.ToString("dd MMM")</text>
+                        }
+                    </g>
+                }
+                <text x="@F(EX(Model.Days.Count - 1) - 6)" y="@F(EY(lastD.ActualEff) - 10)" text-anchor="end" class="lbl">@lastD.ActualEff.ToString("0.0")%</text>
+            </svg>
+            }
+        </section>
+    </div>
+
+    @* ------------------------------------------------------------ delivery exposure by buyer *@
+    <div class="col-xl-5" id="exposure">
+        <section class="card-lite h-100">
+            <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+                <h6>Delivery exposure by buyer · pcs</h6>
+                <div class="mg-legend"><span><i class="sw ok"></i>On track</span><span><i class="sw bad"></i>Late</span><span><i class="sw warn"></i>Unplanned</span></div>
+            </div>
+            @if (Model.Buyers.Count == 0) { <div class="mg-empty">No active orders in scope.</div> }
+            @{ var bmax = Math.Max(1, Model.Buyers.Select(b => b.Total).DefaultIfEmpty(1).Max()); }
+            <div class="mg-buyers">
+                @foreach (var b in Model.Buyers)
+                {
+                    var risk = b.Total > 0 ? (b.AtRisk + b.Unplanned) * 100 / b.Total : 0;
+                    <div class="mg-brow" data-tip="<b>@Html.Encode(b.Name)</b><br>On track @b.OnTrack.ToString("N0")<br>Late @b.AtRisk.ToString("N0")<br>Unplanned @b.Unplanned.ToString("N0")">
+                        <div class="mg-bname" title="@b.Name">@b.Name</div>
+                        <div class="mg-btrack"><div class="mg-bbar" style="width:@F(b.Total * 100m / bmax)%">
+                            @if (b.OnTrack > 0) { <i class="ok" style="flex:@b.OnTrack"></i> }
+                            @if (b.AtRisk > 0) { <i class="bad" style="flex:@b.AtRisk"></i> }
+                            @if (b.Unplanned > 0) { <i class="warn" style="flex:@b.Unplanned"></i> }
+                        </div></div>
+                        <div class="mg-bval">@b.Total.ToString("N0")<small class="@(risk >= 30 ? "text-danger" : "text-muted")">@risk% at risk</small></div>
+                    </div>
+                }
+            </div>
+        </section>
+    </div>
+
+    @* ------------------------------------------------------------ factory scorecard *@
+    <div class="col-12">
+        <section class="card-lite">
+            <h6>Factory scorecard<span class="panel-count">@Model.Factories.Count</span></h6>
+            <div class="table-wrap" style="box-shadow:none">
+                <table class="table table-sm mb-0 dash-table mg-score-table">
+                    <thead><tr><th>Factory</th><th class="text-end">Lines</th><th style="min-width:200px">Capacity used · 4 wks</th><th class="text-end">Free SAH</th><th class="text-end">Efficiency · 7d</th><th class="text-end">Plan attainment · 7d</th><th class="text-end">Active orders</th><th class="text-end">Late orders</th><th>Status</th></tr></thead>
+                    <tbody>
+                    @foreach (var f in Model.Factories)
+                    {
+                        var ut = f.Util > 100 ? "bad" : f.Util >= 80 ? "ok" : f.Util >= 60 ? "warn" : "bad";
+                        var st = f.Lines == 0 ? ("No lines", "grey") : f.LateOrders > 0 || f.Util > 105 || (f.Attain7 > 0 && f.Attain7 < 80) ? ("At risk", "bad") : f.Util < 70 || (f.Attain7 > 0 && f.Attain7 < 95) ? ("Watch", "warn") : ("Healthy", "ok");
+                        <tr>
+                            <td><a href="/Board?factory=@f.Id"><b>@f.Name</b></a> <span class="text-muted small">@f.Code</span></td>
+                            <td class="text-end">@f.Lines</td>
+                            <td><div class="mg-util"><div class="mg-util-bar"><i class="@ut" style="width:@F(Math.Min(100, f.Util))%"></i><b style="left:80%"></b></div><span>@f.Util.ToString("0")%</span></div></td>
+                            <td class="text-end">@f.SpareSah.ToString("N0")</td>
+                            <td class="text-end">@(f.Eff7 > 0 ? f.Eff7.ToString("0.0") + "%" : "--")</td>
+                            <td class="text-end">@(f.Attain7 > 0 ? f.Attain7.ToString("0") + "%" : "--")</td>
+                            <td class="text-end">@f.Orders</td>
+                            <td class="text-end @(f.LateOrders > 0 ? "text-danger fw-bold" : "")">@f.LateOrders</td>
+                            <td><span class="pill pill-@st.Item2">@st.Item1</span></td>
+                        </tr>
+                    }
+                    @if (Model.Factories.Count == 0) { <tr><td colspan="9" class="empty">No factories in scope</td></tr> }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    @* ------------------------------------------------------------ orders at risk + recommended action *@
+    <div class="col-12" id="risks">
+        <section class="card-lite">
+            <h6>Orders at risk · recommended action<span class="panel-count">@Model.Risks.Count</span></h6>
+            @if (Model.Risks.Count == 0)
+            {
+                <div class="mg-empty">No planned order is going to miss its delivery.</div>
+            }
+            else
+            {
+            <div class="mg-risks">
+                @foreach (var x in Model.Risks)
+                {
+                    <div class="mg-risk @x.Tone">
+                        <div class="mg-risk-days"><b>@x.LateDays</b><small>days late</small></div>
+                        <div class="mg-risk-body">
+                            <a href="/Orders/Details/@x.Id" class="fw-bold">@x.Key</a>
+                            <div class="small text-muted">@x.Buyer · @x.Style · @x.Qty.ToString("N0") pcs · ships @x.Delivery.ToString("dd MMM") @(x.Factories == "" ? "" : "· " + x.Factories)</div>
+                        </div>
+                        <div class="mg-risk-act"><span class="pill pill-@x.Tone">@x.Action</span><div class="small text-muted">@x.Why</div></div>
+                    </div>
+                }
+            </div>
+            }
+        </section>
+    </div>
+
+    @* ------------------------------------------------------------ shipments *@
+    <div class="col-xl-8">
+        <section class="card-lite h-100">
+            <h6>Shipments due in the next 30 days<span class="panel-count">@Model.Shipments.Count</span></h6>
+            <div class="table-wrap" style="max-height:360px;box-shadow:none">
+                <table class="table table-sm mb-0 dash-table">
+                    <thead><tr><th>Delivery</th><th>Order</th><th>Buyer</th><th>Style</th><th class="text-end">Qty</th><th style="min-width:130px">Planned</th><th style="min-width:130px">Produced</th><th>Status</th></tr></thead>
+                    <tbody>
+                    @foreach (var s in Model.Shipments)
+                    {
+                        <tr>
+                            <td><b>@s.Delivery.ToString("dd MMM")</b></td>
+                            <td><a href="/Orders/Details/@s.Id">@s.Key</a></td>
+                            <td>@s.Buyer</td><td>@s.Style</td>
+                            <td class="text-end">@s.Qty.ToString("N0")</td>
+                            <td><div class="mg-mini"><i style="width:@s.PlannedPct%"></i></div><small>@s.PlannedPct%</small></td>
+                            <td><div class="mg-mini prod"><i style="width:@s.ProducedPct%"></i></div><small>@s.ProducedPct%</small></td>
+                            <td><span class="pill pill-@s.Tone">@s.Status</span></td>
+                        </tr>
+                    }
+                    @if (Model.Shipments.Count == 0) { <tr><td colspan="8" class="empty">No shipments due in the next 30 days</td></tr> }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    @* ------------------------------------------------------------ TnA risk by stage *@
+    <div class="col-xl-4">
+        <section class="card-lite h-100">
+            <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+                <h6>Overdue TnA by stage</h6>
+                <div class="mg-legend"><span><i class="sw bad"></i>Critical</span><span><i class="sw warn"></i>Other</span></div>
+            </div>
+            @{ var smax = Math.Max(1, Model.Stages.Select(s => s.Overdue).DefaultIfEmpty(1).Max()); }
+            <div class="mg-buyers">
+                @foreach (var s in Model.Stages)
+                {
+                    <div class="mg-brow" data-tip="<b>@s.Stage</b><br>@s.Overdue overdue steps<br>@s.Critical on the critical path">
+                        <div class="mg-bname">@s.Stage</div>
+                        <div class="mg-btrack"><div class="mg-bbar" style="width:@F(s.Overdue * 100m / smax)%">
+                            @if (s.Critical > 0) { <i class="bad" style="flex:@s.Critical"></i> }
+                            @if (s.Overdue - s.Critical > 0) { <i class="warn" style="flex:@(s.Overdue - s.Critical)"></i> }
+                        </div></div>
+                        <div class="mg-bval">@s.Overdue</div>
+                    </div>
+                }
+            </div>
+            <a class="mg-approvals" href="/Tna/Approvals">
+                <b>@Model.PendingApprovals</b><span>date-change approval@(Model.PendingApprovals == 1 ? "" : "s") waiting for a decision</span><i>→</i>
+            </a>
+        </section>
+    </div>
+</div>
+<div class="mg-tip" id="mgTip" role="tooltip"></div>
+<script id="simData" type="application/json">@Html.Raw(System.Text.Json.JsonSerializer.Serialize(new { today = LineLoom.Services.Clock.Today.ToString("yyyy-MM-dd"), buffer = Model.BufferDays, weeks = Model.Weeks.Select(w => w.Start.ToString("yyyy-MM-dd")), factories = Model.FactoryCaps.Select(c => new { name = c.Name, free = c.Free }) }).Replace("<", "\u003c"))</script>
+
+@section Scripts {
+<script>
+    // one floating tooltip for every chart mark carrying data-tip (content is server-encoded)
+    (() => {
+        const tip = document.getElementById('mgTip');
+        document.addEventListener('mousemove', e => {
+            const el = e.target.closest('[data-tip]');
+            if (!el) { tip.classList.remove('on'); return; }
+            if (tip.dataset.src !== el.dataset.tip) { tip.innerHTML = el.dataset.tip; tip.dataset.src = el.dataset.tip; }
+            const r = tip.getBoundingClientRect(); let x = e.clientX + 14, y = e.clientY + 14;
+            if (x + r.width > innerWidth - 8) x = e.clientX - r.width - 14;
+            if (y + r.height > innerHeight - 8) y = e.clientY - r.height - 14;
+            tip.style.transform = `translate(${x}px,${y}px)`; tip.classList.add('on');
+        });
+        // "can we take this order?": fill free SAH week by week, per factory and split across all factories
+        const sim = JSON.parse(document.getElementById('simData').textContent);
+        const esc = t => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+        const day = s => new Date(s + 'T00:00:00'), fmt = d => d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+        const finish = (free, need) => {
+            let cum = 0;
+            for (let i = 0; i < free.length; i++) {
+                if (free[i] <= 0) continue;
+                const before = cum; cum += free[i];
+                if (cum >= need) {
+                    const start = day(sim.weeks[i]), from = start < day(sim.today) ? day(sim.today) : start;
+                    const span = (start.getTime() + 5 * 864e5 - from.getTime()) / 864e5;
+                    return new Date(from.getTime() + Math.max(0, Math.ceil(span * (need - before) / free[i])) * 864e5);
+                }
+            }
+            return null;
+        };
+        const run = () => {
+            const qty = +document.getElementById('simQty').value || 0, smv = +document.getElementById('simSmv').value || 0, del = document.getElementById('simDel').value;
+            const need = qty * smv / 60, deadline = del ? new Date(day(del).getTime() - sim.buffer * 864e5) : null;
+            const v = document.getElementById('simVerdict'), body = document.getElementById('simRows');
+            if (!need || !deadline) { v.className = 'mg-verdict'; v.textContent = 'Enter quantity, SMV and delivery date.'; body.innerHTML = ''; return; }
+            const opts = sim.factories.map(f => ({ name: f.name, end: finish(f.free, need) }));
+            if (opts.length > 1) opts.push({ name: 'Split across all factories', end: finish(sim.weeks.map((_, i) => sim.factories.reduce((a, f) => a + f.free[i], 0)), need), split: true });
+            const rows = opts.map(o => { const slack = o.end ? Math.floor((deadline - o.end) / 864e5) : null; return { ...o, slack, ok: slack !== null && slack >= 0 }; })
+                .sort((a, b) => (b.ok - a.ok) || ((b.slack ?? -1e9) - (a.slack ?? -1e9)));
+            body.innerHTML = rows.map(o => `<tr><td>${o.split ? '<i>' + esc(o.name) + '</i>' : '<b>' + esc(o.name) + '</b>'}</td><td>${o.end ? fmt(o.end) : 'beyond horizon'}</td>
+                <td class="text-end">${o.slack === null ? '--' : (o.slack >= 0 ? '+' : '') + o.slack + 'd'}</td><td><span class="pill pill-${o.ok ? 'ok' : o.end ? 'warn' : 'bad'}">${o.ok ? 'Yes' : o.end ? 'Late' : 'No room'}</span></td></tr>`).join('');
+            const best = rows[0];
+            if (!best) { v.className = 'mg-verdict'; v.textContent = 'No factory with lines in scope.'; return; }
+            v.className = 'mg-verdict ' + (best.ok ? 'ok' : 'bad');
+            v.innerHTML = best.ok
+                ? `<b>Yes, accept it.</b> Needs ${Math.round(need).toLocaleString()} SAH. ${esc(best.name)} finishes sewing ${fmt(best.end)}, ${best.slack} day(s) ahead of the ${sim.buffer}-day buffer.`
+                : `<b>Not without a trade-off.</b> Needs ${Math.round(need).toLocaleString()} SAH and no option finishes sewing by ${fmt(deadline)}. Ask for a later date, plan overtime, or move another order.`;
+        };
+        document.getElementById('simForm').addEventListener('input', run); run();
+
+        // count-up on the KPI values for a little life on load
+        document.querySelectorAll('.mg-kpis .v').forEach(v => {
+            const m = v.textContent.match(/^([\d,.]+)(.*)$/); if (!m) return;
+            const target = parseFloat(m[1].replace(/,/g, '')), dec = (m[1].split('.')[1] || '').length, t0 = performance.now();
+            const fmt = n => n.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec }) + m[2];
+            const tick = t => { const p = Math.min(1, (t - t0) / 900); v.textContent = fmt(target * (1 - Math.pow(1 - p, 3))); if (p < 1) requestAnimationFrame(tick); };
+            requestAnimationFrame(tick);
+        });
+    })();
+</script>
+}

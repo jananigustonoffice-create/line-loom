@@ -1,0 +1,141 @@
+@using LineLoom.Controllers
+@using LineLoom.Domain
+@model ConfigVm
+@{
+    ViewData["Title"] = "Config Setup"; var a = Model.Account; var tab = Model.Tab;
+    var tabs = new[] { ("OTL", "OTL & OPL VARIATION"), ("SEWING", "SEWING END DATE"), ("PLAN", "DATE FROM PLAN"), ("TNA", "TNA TARGET UPDATES"), ("APPROVALS", "APPROVALS"), ("AUTOPLAN", "AUTO PLAN") };
+    var oplOptions = ConfigController.Levels.Where(l => a.OtlVariation.StartsWith(l)).ToArray();
+    var help = new Dictionary<string, string>
+    {
+        ["OTL"] = "OTL decides how orders are grouped for TnA; OPL how they are grouped for planning.",
+        ["SEWING"] = "Strips finishing later than delivery minus this buffer show as Delayed on the Line Level Board.",
+        ["PLAN"] = "Automatic copies PSD / PED from the plan into TnA 'Date from plan' (TnA Updates › Refresh dates from plan).",
+        ["TNA"] = "How TnA target dates are first set when a template is assigned.",
+        ["APPROVALS"] = "When on, changing a critical step's target needs approval in TnA › Approvals.",
+        ["AUTOPLAN"] = "Constraints used by the auto-planner.",
+    };
+    var sample = new Dictionary<string, string> { ["Buyer"] = "NO", ["Style"] = "5278", ["Season"] = "AW27", ["PO"] = "358218", ["Color"] = "BLACK" };
+}
+<form method="post" action="/Config/SaveFactories" class="card-lite" data-dirty>
+    @Html.AntiForgeryToken()
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <div class="d-flex align-items-center gap-2"><h6 class="mb-0">Efficiency &amp; working days</h6><span class="pill pill-warn d-none" data-dirty-pill>Unsaved changes</span></div>
+        <div class="d-flex gap-2"><button type="reset" class="btn btn-sm btn-outline-secondary" data-discard disabled>Discard</button><button class="btn btn-sm btn-primary" data-save disabled data-confirm="Save efficiency and working days? Strips on the changed factories' lines re-flow.">Save</button></div>
+    </div>
+    <div class="table-wrap" style="max-height:none"><table class="table table-sm align-middle mb-0 no-stack">
+        <thead><tr><th>Cluster</th><th>Factory</th><th>Default efficiency %</th><th>Efficiency mode</th><th>Working days</th><th></th></tr></thead><tbody>
+        @foreach (var f in Model.Factories)
+        {
+            var wd = Model.WorkingDays.GetValueOrDefault(f.Id) ?? new bool[7];
+            <tr><td>@f.Cluster?.Name<input type="hidden" name="ids" value="@f.Id" /></td><td>@f.Name</td>
+                <td><input name="eff_@f.Id" type="number" min="1" max="150" step="0.1" required aria-label="@f.Name default efficiency" class="form-control form-control-sm" style="width:90px" value="@f.DefaultEfficiency.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)" /></td>
+                <td><div class="btn-group btn-group-sm" role="group">
+                    <input type="radio" class="btn-check" name="mode_@f.Id" id="m1-@f.Id" value="Multiplicative" @(f.EfficiencyMode == EfficiencyMode.Multiplicative ? "checked" : "") /><label class="btn btn-outline-primary" for="m1-@f.Id" title="Learning curve % × line efficiency">Multiplicative</label>
+                    <input type="radio" class="btn-check" name="mode_@f.Id" id="m2-@f.Id" value="Absolute" @(f.EfficiencyMode == EfficiencyMode.Absolute ? "checked" : "") /><label class="btn btn-outline-primary" for="m2-@f.Id" title="The lower of learning curve % and line efficiency">Absolute</label></div></td>
+                <td><div class="btn-group btn-group-sm" role="group" aria-label="@f.Name working days">
+                    @foreach (var (d, lbl) in new[] { (1, "Mo"), (2, "Tu"), (3, "We"), (4, "Th"), (5, "Fr"), (6, "Sa"), (0, "Su") })
+                    {
+                        <input type="checkbox" class="btn-check" name="wd_@f.Id" id="wd-@f.Id-@d" value="@d" @(wd[d] ? "checked" : "") /><label class="btn btn-outline-primary px-2" for="wd-@f.Id-@d">@lbl</label>
+                    }</div></td>
+                <td><a class="small" href="/Factories/Efficiency/@f.Id">Line efficiency →</a></td></tr>
+        }
+        @if (Model.Factories.Count == 0) { <tr><td colspan="6" class="empty">No factories yet.</td></tr> }
+        </tbody></table></div>
+    <div class="small text-muted mt-2">Multiplicative: learning curve % × line efficiency. Absolute: the lower of the two. Holidays and day-by-day hours are set per factory in <a href="/Factories">Factories › Operators / Shift setup</a>. Learning curves: <a href="/LearningCurves">Learning Curve</a>.</div>
+</form>
+
+<form method="post" action="/Config/SaveBenchmarks" class="card-lite" data-dirty>
+    @Html.AntiForgeryToken()
+    <div class="d-flex justify-content-between align-items-center"><div class="d-flex align-items-center gap-2"><h6 class="mb-0">Benchmarking</h6><span class="pill pill-warn d-none" data-dirty-pill>Unsaved changes</span></div>
+        <div class="d-flex gap-2"><button type="reset" class="btn btn-sm btn-outline-secondary" data-discard disabled>Discard</button><button class="btn btn-sm btn-primary" data-save disabled>Save</button></div></div>
+    @foreach (var (name, title, help, label, value, step, url) in new[] {
+        ("tnaSlightMajorDays", "TnA delay", "Days for a delay to count as slight; beyond is major. Used in TnA Updates and strip borders.", "Slight vs major (days)", a.TnaSlightMajorDays.ToString(), "1", "/Tna/Updates"),
+        ("earlyOnTimeDays", "Order delay", "Days early still counted as on time. Used for Early strips.", "Early vs on-time (days)", a.EarlyOnTimeDays.ToString(), "1", "/Board"),
+        ("hlOverloadHours", "Overloading on HL board", "Hours of overload counted as slight; beyond is high.", "Highly vs slightly (hours)", a.HlOverloadHours.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture), "0.5", "/Board/High") })
+    {
+        <div class="d-flex justify-content-between align-items-center border-top pt-2 mt-2"><div><b>@title</b><div class="small text-muted">@help <a href="@url">See it →</a></div></div>
+            <label class="small text-muted">@label<input name="@name" type="number" min="0" step="@step" class="form-control form-control-sm" style="width:120px" value="@value" /></label></div>
+    }
+</form>
+
+<section class="card-lite">
+    <h6>Account level configuration</h6>
+    <ul class="nav nav-tabs mb-2">@foreach (var (k, label) in tabs) { <li class="nav-item"><a class="nav-link @(k == tab ? "active" : "")" href="/Config?tab=@k">@label</a></li> }</ul>
+    <div class="small text-muted mb-3">@help.GetValueOrDefault(tab)</div>
+    @if (tab == "AUTOPLAN")
+    {
+        <form method="post" action="/Config/SaveAutoPlan">
+            @Html.AntiForgeryToken()
+            <b>Hard constraints (non-editable)</b>
+            <table class="table table-sm mt-1"><thead><tr><th>#</th><th>Constraint</th><th>Description</th></tr></thead><tbody>
+                <tr><td>1</td><td>Factory allocation</td><td>Orders are planned only in their allocated factories.</td></tr>
+                <tr><td>2</td><td>PCD and PED threshold</td><td>Orders are planned within PCD / PED limits.</td></tr>
+                <tr><td>3</td><td>Product type line efficiency</td><td>Line efficiency is taken per product type.</td></tr></tbody></table>
+            <b>Soft constraints (editable)</b>
+            <table class="table table-sm mt-1"><thead><tr><th>#</th><th>Constraint</th><th>Priority score</th></tr></thead><tbody>
+            @for (var i = 0; i < Model.Soft.Count; i++)
+            {
+                <tr><td>@(i + 1)</td><td>@Model.Soft[i].Constraint<input type="hidden" name="constraint" value="@Model.Soft[i].Constraint" /></td>
+                    <td><select name="priority" class="form-select form-select-sm" style="width:160px"><option value="3" selected="@(Model.Soft[i].Priority == 3)">High (3)</option><option value="2" selected="@(Model.Soft[i].Priority == 2)">Medium (2)</option><option value="1" selected="@(Model.Soft[i].Priority == 1)">Low (1)</option></select></td></tr>
+            }
+            </tbody></table>
+            <b>Run limits</b>
+            <div class="d-flex gap-3 mt-1">
+                <label class="small text-muted">Max OPLs per run (server max @ConfigController.ServerMaxOpls)<input name="maxOplsPerRun" type="number" min="1" max="@ConfigController.ServerMaxOpls" class="form-control form-control-sm" value="@Math.Min(Model.AutoPlan.MaxOplsPerRun, ConfigController.ServerMaxOpls)" /></label>
+                <label class="small text-muted">Solver seconds per OPL (server max @ConfigController.ServerMaxSeconds)<input name="solverSecondsPerOpl" type="number" min="1" max="@ConfigController.ServerMaxSeconds" class="form-control form-control-sm" value="@Math.Min(Model.AutoPlan.SolverSecondsPerOpl, ConfigController.ServerMaxSeconds)" /></label>
+            </div>
+            <div class="small text-muted mt-2">These settings are stored now; the Auto Plan solver itself (PB-14) is a later phase.</div>
+            <button class="btn btn-primary mt-3">Save</button>
+        </form>
+    }
+    else
+    {
+        <form method="post" action="/Config/SaveAccount" data-dirty>
+            @Html.AntiForgeryToken()<input type="hidden" name="tab" value="@tab" />
+            @switch (tab)
+            {
+                case "OTL":
+                    <div class="d-flex gap-3 flex-wrap">
+                        <label>Order TnA tracking level (OTL)<select name="otlVariation" id="otl" class="form-select">@foreach (var l in ConfigController.Levels) { <option selected="@(l == a.OtlVariation)">@l</option> }</select></label>
+                        <label>Order planning level (OPL) — same or coarser than OTL<select name="oplVariation" id="opl" class="form-select">@foreach (var l in oplOptions) { <option selected="@(l == a.OplVariation)">@l</option> }</select></label>
+                    </div>
+                    <div class="small text-muted mt-2">Example order id: <code id="otlExample">@string.Join(":", a.OtlVariation.Split('+').Select(x => sample.GetValueOrDefault(x) ?? x))</code></div>
+                    break;
+                case "SEWING":
+                    <label>Days before delivery by which sewing must end<input name="sewingEndBufferDays" type="number" min="0" max="365" class="form-control" style="width:140px" value="@a.SewingEndBufferDays" /></label>
+                    break;
+                case "PLAN":
+                    <label>Date from plan<select name="dateFromPlanMode" class="form-select" style="width:340px"><option value="Automatic" selected="@(a.DateFromPlanMode == "Automatic")">Automatic — PSD and PED</option><option value="Manual" selected="@(a.DateFromPlanMode == "Manual")">Manual</option></select></label>
+                    break;
+                case "TNA":
+                    <label>TnA target updates<select name="tnaTargetMode" class="form-select" style="width:340px"><option value="FirstStep" selected="@(a.TnaTargetMode == "FirstStep")">Automatic — from the first step</option><option value="PCD" selected="@(a.TnaTargetMode == "PCD")">Automatic — from PCD</option><option value="Manual" selected="@(a.TnaTargetMode == "Manual")">Manual</option></select></label>
+                    break;
+                case "APPROVALS":
+                    <label><input type="checkbox" name="approvalsEnabled" value="true" checked="@a.ApprovalsEnabled" /> Require approval to move a critical step's target date</label> <a class="small" href="/Tna/Approvals">Approvals →</a>
+                    break;
+            }
+            <div class="mt-3 d-flex gap-2 align-items-center"><button type="reset" class="btn btn-outline-secondary" data-discard disabled>Discard</button><button class="btn btn-primary" data-save disabled>Save</button><span class="pill pill-warn d-none" data-dirty-pill>Unsaved changes</span></div>
+        </form>
+    }
+</section>
+@section Scripts {
+<script>
+    // OPL must be the same level as OTL or coarser: refill the OPL list whenever the OTL changes
+    const otl = document.getElementById('otl'), opl = document.getElementById('opl');
+    if (otl && opl) {
+        const levels = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(ConfigController.Levels));
+        const sample = { Buyer: 'NO', Style: '5278', Season: 'AW27', PO: '358218', Color: 'BLACK' };
+        otl.addEventListener('change', () => { const keep = opl.value, opts = levels.filter(l => otl.value.startsWith(l)); opl.innerHTML = opts.map(l => `<option>${l}</option>`).join(''); opl.value = opts.includes(keep) ? keep : otl.value;
+            document.getElementById('otlExample').textContent = otl.value.split('+').map(x => sample[x] || x).join(':'); });
+    }
+    // unsaved-changes marker, Save / Discard enabled only when something changed
+    document.querySelectorAll('form[data-dirty]').forEach(f => {
+        const snap = () => JSON.stringify([...new FormData(f).entries()].filter(([k]) => k !== '__RequestVerificationToken'));
+        const orig = snap();
+        const sync = () => { const d = snap() !== orig; f.querySelectorAll('[data-dirty-pill]').forEach(p => p.classList.toggle('d-none', !d)); f.querySelectorAll('[data-save],[data-discard]').forEach(b => b.disabled = !d); };
+        f.addEventListener('input', sync); f.addEventListener('change', sync); f.addEventListener('reset', () => setTimeout(sync));
+    });
+    window.addEventListener('beforeunload', e => { if (document.querySelector('[data-dirty-pill]:not(.d-none)')) { e.preventDefault(); e.returnValue = ''; } });
+    document.addEventListener('submit', () => document.querySelectorAll('[data-dirty-pill]').forEach(p => p.classList.add('d-none')), true);
+</script>
+}

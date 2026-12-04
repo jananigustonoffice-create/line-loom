@@ -1,0 +1,128 @@
+@model LineLoom.Controllers.ForecastVm
+@using LineLoom.Domain
+@using LineLoom.Services
+@using System.Globalization
+@{
+    ViewData["Title"] = OrderBookRules.Title(Model.Region).Replace("Order Book", "Forecast") + " — category demand";
+    var b = "/Forecast/" + OrderBookRules.Slug(Model.Region);
+    var canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "orders.edit");
+    static string K(decimal v) => Math.Abs(v) >= 1_000_000 ? (v / 1_000_000).ToString("0.##", CultureInfo.InvariantCulture) + "M" : Math.Abs(v) >= 10_000 ? (v / 1000).ToString("0.#", CultureInfo.InvariantCulture) + "K" : v.ToString("N0");
+    var up = Model.Version;
+    var cats = Model.Categories;
+    var totMin = cats.Sum(c => c.Min); var totPcs = cats.Sum(c => c.Pcs);
+    var totDemand = cats.Sum(c => c.Demand); var totLines = cats.Where(c => c.LinesNeeded != null).Sum(c => c.LinesNeeded!.Value);
+    var maxDemand = Math.Max(1m, cats.Count == 0 ? 1 : cats.Max(c => c.Demand));
+    var maxCell = Math.Max(1m, cats.Count == 0 ? 1 : cats.Max(c => c.MonthMin.Max()));
+}
+<partial name="_FcNav" model="@((Model.Region, "cat"))" />
+
+@if (up == null)
+{
+    <div class="card-lite text-center py-5" style="max-width:760px"><h5>No buyer forecast yet</h5>
+        <p class="text-muted mb-3">Upload the buyer forecast first.</p>
+        @if (canEdit) { <a class="btn btn-primary" href="@b/Upload">Upload buyer forecast</a> }</div>
+}
+else
+{
+<form method="get" class="toolbar">
+    <select name="version" class="form-select form-select-sm" style="max-width:380px" onchange="this.form.submit()" aria-label="Forecast version">
+        @foreach (var u in Model.Uploads) { <option value="@u.Id" selected="@(up.Id == u.Id)">Forecast of @u.SnapshotDate.ToString("dd-MMM-yyyy") (@u.FirstMonth.ToString("MMM yy") – @u.LastMonth.ToString("MMM yy"))</option> }
+    </select>
+    <span class="small text-muted">All the months of this buyer forecast, by category · minutes = pcs × SMV</span>
+    <span class="flex-grow-1"></span>
+    <a class="btn btn-sm btn-outline-success" href="@b/Export?kind=categories&version=@up.Id">Export Excel</a>
+</form>
+
+<div class="ob-kpis">
+    <div class="ob-kpi" style="--d:#8b5cf6;--d2:#6366f1"><div class="k"><i style="--d:#8b5cf6"></i>Forecast (@up.MonthCount months)</div><div class="v">@K(totMin)</div><div class="s">minutes · @K(totPcs) pcs</div></div>
+    <div class="ob-kpi" style="--d:#3b82f6;--d2:#06b6d4"><div class="k"><i style="--d:#3b82f6"></i>Demand per month</div><div class="v">@K(totDemand)</div><div class="s">minutes ÷ @Model.WorkMonths.ToString("0.#", CultureInfo.InvariantCulture) working months</div></div>
+    <div class="ob-kpi" style="--d:#f59e0b;--d2:#f97316"><div class="k"><i style="--d:#f59e0b"></i>Lines needed</div><div class="v" id="fcTotLines">@(totLines > 0 ? totLines.ToString("0.0", CultureInfo.InvariantCulture) : "–")</div><div class="s">where output per line is entered</div></div>
+    <div class="ob-kpi" style="--d:@(Model.UnknownSmv > 0 ? "#e11d48" : "#10b981");--d2:#ec4899"><div class="k"><i style="--d:@(Model.UnknownSmv > 0 ? "#e11d48" : "#10b981")"></i>Models without SMV</div><div class="v">@Model.UnknownSmv.ToString("N0")</div><div class="s">@(Model.UnknownSmv > 0 ? "their minutes count as 0 — set the SMV in the Order Book Master" : "every model has an SMV")</div></div>
+</div>
+
+<form method="post" action="@b/CategoryPlan">
+@Html.AntiForgeryToken()
+<input type="hidden" name="version" value="@up.Id" />
+<div class="card-lite p-0 mb-3">
+<div class="d-flex flex-wrap align-items-center gap-3 p-2 px-3 border-bottom">
+    <h6 class="mb-0">Demand and lines needed per category</h6>
+    <span class="small text-muted">Demand per month = forecast minutes ÷</span>
+    <input name="workMonths" value="@Model.WorkMonths.ToString("0.#", CultureInfo.InvariantCulture)" class="form-control form-control-sm text-end" style="width:70px" @(canEdit ? "" : "readonly") aria-label="Working months per year" id="fcWork" />
+    <span class="small text-muted">working months · lines needed = demand ÷ output per line</span>
+</div>
+<div class="table-wrap" style="max-height:66vh">
+<table class="table table-sm align-middle mb-0 ob-table fc-table">
+    <thead><tr>
+        <th>Category</th><th class="text-end">FC pcs</th><th class="text-end">FC SMV (min)</th><th class="text-end">Avg SMV</th><th class="text-end">Demand / month</th>
+        <th class="text-end" title="Minutes one line gives per month — type it">Output per line</th><th class="text-end">How many lines</th>
+        <th>Which lines</th><th>Backup line</th><th>Based model</th><th>Note</th><th class="text-end" title="Minutes produced per month in the last 3 full months, from the order book">Recent output / month</th>
+    </tr></thead>
+    <tbody>
+    @foreach (var c in cats)
+    {
+        <tr data-demand="@c.Demand.ToString("0.####", CultureInfo.InvariantCulture)">
+            <td class="fw-semibold">@(c.Category == 0 ? "–" : c.Category.ToString())@if (!string.IsNullOrEmpty(c.Name)) { <span class="small text-muted ms-1">@c.Name</span> }@if (c.Category == 0) { <span class="small text-muted ms-1">@c.Name</span> }<input type="hidden" name="cat" value="@c.Category" /></td>
+            <td class="text-end">@c.Pcs.ToString("N0")</td>
+            <td class="text-end">@c.Min.ToString("N0")</td>
+            <td class="text-end">@c.AvgSmv.ToString("0.0", CultureInfo.InvariantCulture)</td>
+            <td class="text-end fc-bar" style="--w:@((100 * c.Demand / maxDemand).ToString("0.#", CultureInfo.InvariantCulture))%;--c:#3b82f6">@c.Demand.ToString("N0")</td>
+            <td class="text-end">@if (canEdit && c.Category != 0) { <input name="output" class="form-control form-control-sm text-end fc-in fc-out" value="@c.Output?.ToString("0", CultureInfo.InvariantCulture)" inputmode="numeric" aria-label="Output per line, category @c.Category" /> } else { @(c.Output?.ToString("N0")) }</td>
+            <td class="text-end fw-semibold fc-lines">@(c.LinesNeeded?.ToString("0.0", CultureInfo.InvariantCulture) ?? "–")</td>
+            @if (canEdit && c.Category != 0)
+            {
+                <td><input name="lines" class="form-control form-control-sm" style="min-width:150px" value="@c.Lines" maxlength="120" placeholder="@(c == cats.First() ? "e.g. L4 & L6 Avissawella" : "")" aria-label="Which lines, category @c.Category" /></td>
+                <td><input name="backup" class="form-control form-control-sm" style="min-width:120px" value="@c.Backup" maxlength="120" aria-label="Backup line, category @c.Category" /></td>
+                <td><input name="based" class="form-control form-control-sm" style="width:90px" value="@c.BasedModel" maxlength="60" placeholder="@c.TopModel" aria-label="Based model, category @c.Category" /></td>
+                <td><input name="note" class="form-control form-control-sm" style="min-width:160px" value="@c.Note" maxlength="300" aria-label="Note, category @c.Category" /></td>
+            }
+            else { <td>@c.Lines</td><td>@c.Backup</td><td>@(c.BasedModel ?? c.TopModel)</td><td class="small">@c.Note</td> }
+            <td class="text-end text-muted">@(c.Recent > 0 ? c.Recent.ToString("N0") : "–")</td>
+        </tr>
+    }
+    </tbody>
+    <tfoot><tr class="fw-bold ob-total"><td>Total</td><td class="text-end">@totPcs.ToString("N0")</td><td class="text-end">@totMin.ToString("N0")</td><td class="text-end">@((totPcs > 0 ? totMin / totPcs : 0).ToString("0.0", CultureInfo.InvariantCulture))</td><td class="text-end">@totDemand.ToString("N0")</td><td></td><td class="text-end" id="fcFootLines">@(totLines > 0 ? totLines.ToString("0.0", CultureInfo.InvariantCulture) : "–")</td><td colspan="4"></td><td class="text-end">@cats.Sum(c => c.Recent).ToString("N0")</td></tr></tfoot>
+</table>
+</div>
+</div>
+@if (canEdit) { <div class="d-flex align-items-center gap-3 mb-4"><button class="btn btn-sm btn-primary">Save line plan</button><span class="small text-muted">Output per line, lines, backup, based model and note are typed once and stay for every forecast.</span></div> }
+</form>
+
+<div class="card-lite p-0 mb-4">
+<div class="p-2 px-3 border-bottom"><h6 class="mb-0">Forecast minutes by month and category</h6></div>
+<div class="table-wrap" style="max-height:60vh">
+<table class="table table-sm align-middle mb-0 ob-table fc-table">
+    <thead><tr><th>Category</th>@for (var i = 0; i < up.MonthCount; i++) { <th class="text-end">@up.FirstMonth.AddMonths(i).ToString("MMM yy", CultureInfo.InvariantCulture)</th> }<th class="text-end">Total</th></tr></thead>
+    <tbody>
+    @foreach (var c in cats)
+    {
+        <tr><td class="fw-semibold">@(c.Category == 0 ? "–" : c.Category.ToString())</td>
+        @for (var i = 0; i < up.MonthCount; i++) { <td class="text-end fc-heat" style="--a:@((c.MonthMin[i] / maxCell).ToString("0.###", CultureInfo.InvariantCulture))">@(c.MonthMin[i] > 0 ? c.MonthMin[i].ToString("N0") : "")</td> }
+        <td class="text-end fw-semibold">@c.Min.ToString("N0")</td></tr>
+    }
+    </tbody>
+    <tfoot><tr class="fw-bold ob-total"><td>Total</td>@for (var i = 0; i < up.MonthCount; i++) { <td class="text-end">@cats.Sum(c => c.MonthMin[i]).ToString("N0")</td> }<td class="text-end">@totMin.ToString("N0")</td></tr></tfoot>
+</table>
+</div>
+</div>
+}
+@section Scripts {
+<script>
+(() => {
+    const fmt = n => n.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    const recalc = () => {
+        const work = parseFloat((document.getElementById('fcWork')?.value || '11.5').replace(',', '.')) || 11.5;
+        const base = parseFloat(document.getElementById('fcWork')?.defaultValue.replace(',', '.')) || 11.5;
+        let total = 0;
+        document.querySelectorAll('tbody tr[data-demand]').forEach(tr => {
+            const demand = parseFloat(tr.dataset.demand) * base / work;
+            const out = parseFloat((tr.querySelector('.fc-out')?.value || '').replace(/,/g, ''));
+            const cell = tr.querySelector('.fc-lines');
+            if (out > 0) { const l = demand / out; total += l; cell.textContent = fmt(l); } else cell.textContent = '–';
+        });
+        const t = total > 0 ? fmt(total) : '–';
+        const a = document.getElementById('fcTotLines'), f = document.getElementById('fcFootLines'); if (a) a.textContent = t; if (f) f.textContent = t;
+    };
+    document.querySelectorAll('.fc-out, #fcWork').forEach(i => i.addEventListener('input', recalc));
+})();
+</script>
+}

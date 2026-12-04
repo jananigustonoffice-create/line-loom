@@ -1,0 +1,57 @@
+@using LineLoom.Controllers
+@model EfficiencyVm
+@{
+    ViewData["Title"] = "Product efficiency · " + Model.Factory.Name; var f = Model.Factory;
+    bool canPlan = User.HasClaim("perm", "*") || User.HasClaim("perm", "planning.edit");
+}
+<div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+    <a href="/Factories" class="small">← Factories</a>
+    <select class="form-select form-select-sm" aria-label="Factory" style="width:220px" onchange="location.href='/Factories/Efficiency/' + this.value">@foreach (var x in Model.AllFactories) { <option value="@x.Id" selected="@(x.Id == f.Id)">@x.Name</option> }</select>
+    <a class="small" href="/Factories/Shift/@f.Id">Shift setup →</a>
+</div>
+<h5 class="mb-2">@f.Name — product line efficiency (%)</h5>
+@if (Model.ProductTypes.Count > 0)
+{
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+        @if (canPlan)
+        {
+            <form method="post" action="/Factories/BulkEfficiency" class="d-flex gap-2 align-items-center" id="bulkCol">@Html.AntiForgeryToken()<input type="hidden" name="factoryId" value="@f.Id" />
+                <span class="small text-muted">Bulk edit column</span>
+                <select name="productTypeId" class="form-select form-select-sm" aria-label="Product type column" id="colSel">@foreach (var p in Model.ProductTypes) { <option value="@p.Id">@p.Name</option> }</select>
+                <input type="number" name="value" min="1" max="150" step="0.1" class="form-control form-control-sm" placeholder="%" aria-label="Efficiency %" style="width:90px" required />
+                <button class="btn btn-sm btn-outline-primary" data-confirm="Set this efficiency for every line of the product type? Strips re-flow from tomorrow.">Apply to column</button>
+                <button class="btn btn-sm btn-link" formaction="/Factories/ResetEfficiencyColumn" formnovalidate data-confirm="Reset this column to the factory default (@f.DefaultEfficiency.ToString("0.#")%)? Strips re-flow from tomorrow.">Reset column</button></form>
+        }
+        <a class="btn btn-sm btn-outline-secondary ms-auto" href="/Factories/ExportEfficiency/@f.Id">Export</a>
+    </div>
+}
+@if (Model.ProductTypes.Count == 0) { <div class="alert alert-info mt-3">No product types are allocated to this factory. <a href="/Factories">Allocate them in Factories</a>.</div> }
+else
+{
+    <form method="post" action="/Factories/SaveEfficiency" class="mt-3">
+        @Html.AntiForgeryToken()<input type="hidden" name="factoryId" value="@f.Id" />
+        <div class="table-wrap"><table class="table table-sm align-middle mb-0">
+            <thead><tr><th>Floor</th><th>Section</th><th>Line</th>@foreach (var p in Model.ProductTypes) { <th data-col="@p.Id">@p.Name</th> }</tr></thead>
+            <tbody>
+            @foreach (var l in Model.Lines)
+            {
+                <tr><td>@(l.OrgNode?.Parent?.Name ?? "Floor 1")</td><td>@(l.OrgNode?.Name ?? "Section 1")</td><td><b>@l.Name</b></td>
+                    @foreach (var p in Model.ProductTypes)
+                    {
+                        <td><input class="form-control form-control-sm" style="width:80px" type="number" min="1" max="150" step="0.1" placeholder="--" name="eff_@(l.Id)_@(p.Id)" value="@(Model.Eff.TryGetValue((l.Id, p.Id), out var v) ? v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "")" @(canPlan ? "" : "readonly") /></td>
+                    }</tr>
+            }
+            @if (Model.Lines.Count == 0) { <tr><td colspan="@(3 + Model.ProductTypes.Count)" class="empty">No lines in this factory yet.</td></tr> }
+            </tbody></table></div>
+        <div class="small text-muted my-2">Empty = factory default (@f.DefaultEfficiency.ToString("0.#")%, set in <a href="/Config">Config Setup</a>). Changes apply from tomorrow and re-flow the strips on the line.</div>
+        @if (canPlan) { <button class="btn btn-primary" data-confirm="Save these efficiencies? Strips on the changed lines re-flow from tomorrow.">Save efficiencies</button> }
+    </form>
+}
+@section Scripts {
+<script>
+    // highlight the column picked for bulk edit
+    const sel = document.getElementById('colSel');
+    const mark = () => document.querySelectorAll('th[data-col]').forEach(th => th.classList.toggle('col-on', th.dataset.col === sel.value));
+    if (sel) { sel.onchange = mark; mark(); }
+</script>
+}

@@ -1,0 +1,206 @@
+@using LineLoom.Domain
+@model LineLoom.Controllers.OrderDetailsVm
+@{
+    var o = Model.Order; ViewData["Title"] = "Order · " + o.OrderKey;
+    var canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "orders.edit");
+    var canTna = User.HasClaim("perm", "*") || User.HasClaim("perm", "tna.templates");
+    var steps = o.TnaSteps.OrderBy(s => s.Seq).ToList();
+    var today = DateOnly.FromDateTime(DateTime.Today);
+    var orderQty = o.PoLines.Sum(p => p.OrderQty); var shipQty = o.PoLines.Sum(p => p.ShippableQty);
+}
+<a href="/Orders" class="small">‹ Orders</a>
+<div class="card-lite mt-2">
+    <div class="row g-3">
+        <div class="col-md-2"><div class="text-muted small">Type of order</div>@o.TypeOfOrder.ToString().ToUpperInvariant()</div>
+        <div class="col-md-2"><div class="text-muted small">Buyer</div>@o.Buyer?.Name</div>
+        <div class="col-md-2"><div class="text-muted small">Style</div>@o.Style</div>
+        <div class="col-md-2"><div class="text-muted small">Season</div>@o.Season</div>
+        <div class="col-md-2"><div class="text-muted small">Buyer PO</div>@o.BuyerPo</div>
+        <div class="col-md-2"><div class="text-muted small">Color</div>@o.Color</div>
+    </div>
+    <div class="mt-3"><span class="badge bg-@(o.Status == OrderStatus.Active ? "primary" : "secondary")">@o.Status</span> <span class="text-muted small ms-2">Order ID @o.OrderKey @(o.ErpRef != null ? "· ERP " + o.ErpRef : "")</span></div>
+</div>
+
+<div class="card-lite">
+    <div class="d-flex justify-content-between align-items-center"><h6 class="mb-0">Process mapping</h6>
+        @if (canEdit) { <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#pmModal">@(Model.ProcessMap?.Steps.Count > 0 ? "Edit" : "Create New")</button> }</div>
+    <div class="small mt-2">@if (Model.ProcessMap?.Steps.Count > 0) { @string.Join(" → ", Model.ProcessMap.Steps.OrderBy(x => x.Seq).Select(x => $"{x.ProcessName} ({x.WorkContent:0.##} {x.Uom})")) } else { <span class="text-muted">No process map yet</span> }</div>
+</div>
+
+<div class="card-lite">
+    <h6>Product types — SMV and default manpower</h6>
+    <table class="table table-sm mb-0"><thead><tr><th>Product type</th><th>SMV</th><th>Default manpower</th><th></th></tr></thead><tbody>
+    @foreach (var p in o.Products)
+    {
+        <tr>
+            <td>@p.ProductType?.Name</td>
+            <td><input form="pf-@p.Id" name="smv" type="number" step="0.01" min="0.01" class="form-control form-control-sm" style="width:100px" value="@p.Smv.ToString("0.##")" @(canEdit ? "" : "readonly") /></td>
+            <td><input form="pf-@p.Id" name="manpower" type="number" min="0" class="form-control form-control-sm" style="width:100px" value="@p.DefaultManpower" @(canEdit ? "" : "readonly") /></td>
+            <td>@if (canEdit) { <button form="pf-@p.Id" class="btn btn-sm btn-outline-primary">Save</button> }</td></tr>
+    }
+    </tbody></table>
+    @foreach (var p in o.Products) { <form id="pf-@p.Id" method="post" action="/Orders/UpdateProduct" data-confirm="Change SMV / manpower for @p.ProductType?.Name? Planned strips for this order will need to re-flow.">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@o.Id" /><input type="hidden" name="productId" value="@p.Id" /></form> }
+</div>
+
+<div class="card-lite">
+    <h6>PO details</h6>
+    <div class="table-wrap" style="max-height:none"><table class="table table-sm mb-0"><thead><tr><th>OCS no</th><th>Destination</th><th>Mode</th><th>Delivery</th><th>Order date</th><th>Tol %</th><th class="text-end">Order qty</th><th class="text-end">Shippable</th><th class="text-end">Planned</th><th class="text-end">Produced</th></tr></thead><tbody>
+    @foreach (var p in o.PoLines.OrderBy(x => x.DeliveryDate))
+    {
+        <tr><td>@p.OcsNo</td><td>@p.Destination</td><td>@p.ShipmentMode</td><td>@p.DeliveryDate.ToString("dd-MM-yyyy")</td><td>@p.OrderDate?.ToString("dd-MM-yyyy")</td><td>@p.TolerancePct.ToString("0.##")</td>
+            <td class="text-end">@p.OrderQty.ToString("N0")</td><td class="text-end">@p.ShippableQty.ToString("N0")</td><td class="text-end text-muted">see OPLs</td><td class="text-end text-muted">see OPLs</td></tr>
+    }
+    </tbody></table></div>
+    <div class="small mt-2"><span class="text-muted">Sizes:</span> @(o.Sizes.Count == 0 ? "—" : string.Join(" · ", o.Sizes.OrderBy(z => z.Seq).Select(z => $"{z.Size}: {z.Qty:N0}")))</div>
+</div>
+
+<div class="card-lite" id="allocation">
+    <div class="d-flex justify-content-between align-items-center mb-2"><h6 class="mb-0">Order allocation</h6>
+        @if (canEdit) { <button type="button" class="btn btn-sm btn-primary" id="splitBtn" disabled="@(Model.StripCount > 0)" title="@(Model.StripCount > 0 ? "Unload the planned strips first" : null)">Allocate/Split Order</button> }</div>
+    @if (o.Splits.Count == 0)
+    {
+        <div class="text-muted">Not allocated to a factory yet. Use Allocate/Split Order.</div>
+    }
+    else
+    {
+        var rows = o.Splits.OrderBy(s => s.Factory?.Name).Select(s =>
+        {
+            var opls = Model.Opls.Where(p => p.OrderSplitId == s.Id).ToList();
+            return (S: s, Ship: orderQty > 0 ? (int)Math.Round((decimal)shipQty * s.Qty / orderQty) : 0, Planned: opls.Sum(p => Model.Planned.GetValueOrDefault(p.Id)), Produced: opls.Sum(p => Model.Produced.GetValueOrDefault(p.Id)));
+        }).ToList();
+        <div class="table-wrap" style="max-height:none"><table class="table table-sm align-middle mb-0">
+            <thead><tr><th>Split %</th><th>Factory Name</th><th class="text-end">Order Qty</th><th class="text-end">Shippable Qty</th><th class="text-end">Planned Qty</th><th class="text-end">Produced Qty</th><th></th></tr></thead><tbody>
+            @foreach (var r in rows)
+            {
+                <tr><td>@r.S.SplitPct.ToString("0.##")</td><td>@r.S.Factory?.Name</td><td class="text-end">@r.S.Qty.ToString("N0")</td><td class="text-end">@r.Ship.ToString("N0")</td>
+                    <td class="text-end">@r.Planned.ToString("N0")</td><td class="text-end">@r.Produced.ToString("N0")</td>
+                    <td class="text-end">@if (canEdit && Model.StripCount == 0) { <button type="button" class="btn btn-sm btn-link text-decoration-none" title="Remove this factory" aria-label="Remove @r.S.Factory?.Name" data-drop="@r.S.FactoryId" data-name="@r.S.Factory?.Name">🗑</button> }</td></tr>
+            }
+            <tr class="fw-semibold" style="background:rgba(0,0,0,.03)"><td></td><td></td><td class="text-end">@rows.Sum(r => r.S.Qty).ToString("N0")</td><td class="text-end">@rows.Sum(r => r.Ship).ToString("N0")</td><td class="text-end">@rows.Sum(r => r.Planned).ToString("N0")</td><td class="text-end">@rows.Sum(r => r.Produced).ToString("N0")</td><td></td></tr>
+            </tbody></table></div>
+    }
+    <div class="small text-muted mt-2">Saving a split replaces the order's OPLs and removes their existing strips.@(Model.StripCount > 0 ? $" {Model.StripCount} strip(s) are planned — the allocation is locked until they are unloaded." : "")</div>
+    <form method="post" action="/Orders/RemoveAllocation" id="removeAlloc" class="d-none">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@o.Id" /></form>
+    <script id="splitData" type="application/json">@Html.Raw(Model.SplitJson.Replace("<", "\\u003c"))</script>
+</div>
+
+<div class="card-lite">
+    <div class="d-flex justify-content-between align-items-center"><h6 class="mb-0">Order planning (OPLs)</h6>
+        <a class="btn btn-sm btn-outline-primary" href="/Board">Plan on the Line Level Board</a></div>
+    <div class="table-wrap mt-2" style="max-height:none"><table class="table table-sm align-middle mb-0"><thead><tr><th>Plan ID</th><th>Factory</th><th>Product type</th><th>Delivery</th><th class="text-end">Order qty</th><th class="text-end">Planned</th><th class="text-end">Produced</th><th class="text-end">Load qty</th><th>PSD</th><th>PED</th><th>Learning curve</th><th>Efficiency</th><th>Status</th><th></th></tr></thead><tbody>
+    @foreach (var p in Model.Opls)
+    {
+        var planned = Model.Planned.GetValueOrDefault(p.Id); var made = Model.Produced.GetValueOrDefault(p.Id); var load = Math.Max(0, p.Qty - planned);
+        <tr><td>@p.UserOplId</td><td>@p.OrderSplit?.Factory?.Name</td><td>@p.ProductType?.Name</td><td>@p.DeliveryDate.ToString("dd-MM-yyyy")</td><td class="text-end">@p.Qty.ToString("N0")</td>
+            <td class="text-end">@planned.ToString("N0")</td><td class="text-end">@made.ToString("N0")</td><td class="text-end">@(p.Status == OplStatus.Closed && load > 0 ? Html.Raw($"<span class='text-danger' title='Reported short'>{load:N0} short</span>") : Html.Raw(load.ToString("N0")))</td>
+            <td>@(Model.OplDates.TryGetValue(p.Id, out var dts) ? dts.Psd.ToString("dd-MM-yyyy") : "--")</td><td>@(Model.OplDates.TryGetValue(p.Id, out var dts2) ? dts2.Ped.ToString("dd-MM-yyyy") : "--")</td>
+            <td>@if (Model.CanPlan && p.Status == OplStatus.Open)
+                {
+                    <form method="post" action="/Orders/OplLearningCurve">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@o.Id" /><input type="hidden" name="oplId" value="@p.Id" />
+                        <select name="learningCurveId" class="form-select form-select-sm" style="width:130px" onchange="if (confirm('Apply this learning curve to the order? The plan re-flows from tomorrow.')) this.form.submit(); else this.value='@p.LearningCurveId';"><option value="">None</option>@foreach (var lc in Model.Curves) { <option value="@lc.Id" selected="@(p.LearningCurveId == lc.Id)">@lc.Name</option> }</select></form>
+                } else { @(Model.Curves.FirstOrDefault(c => c.Id == p.LearningCurveId)?.Name ?? "None") }</td>
+            <td>@if (Model.CanPlan && p.Status == OplStatus.Open)
+                {
+                    <form method="post" action="/Orders/OplEfficiency" class="d-flex gap-1">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@o.Id" /><input type="hidden" name="oplId" value="@p.Id" />
+                        <input name="value" type="number" min="1" max="150" step="0.1" class="form-control form-control-sm" style="width:80px" placeholder="@(p.EfficiencyOverride?.ToString("0.#") ?? "default")" title="Order efficiency % (applies from tomorrow)" />
+                        <button class="btn btn-sm btn-outline-primary" data-confirm="Change the order efficiency? Strips re-flow from tomorrow.">Set</button>
+                        @if (p.EfficiencyOverride != null) { <button class="btn btn-sm btn-outline-secondary" name="reset" value="true" data-confirm="Reset to the line / factory efficiency?">Reset</button> }
+                    </form>
+                } else { @(p.EfficiencyOverride?.ToString("0.#") ?? "default") }</td>
+            <td><span class="badge bg-@(p.Status == OplStatus.Open ? "primary" : "secondary")">@p.Status</span></td>
+            <td class="text-end">@if (Model.CanPlan && p.Status == OplStatus.Open) { <form method="post" action="/Orders/CloseOpl" class="d-inline" data-confirm="Close OPL @p.UserOplId? It stops being planned and the unplanned quantity is reported as short.">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@o.Id" /><input type="hidden" name="oplId" value="@p.Id" /><button class="btn btn-sm btn-outline-danger">Close OPL</button></form> }</td></tr>
+    }
+    @if (Model.Opls.Count == 0) { <tr><td colspan="14" class="empty">Allocate the order to a factory to generate OPLs, then load them onto lines on the Line Level Board.</td></tr> }
+    </tbody></table></div>
+    @if (Model.LineWise.Count > 0)
+    {
+        <h6 class="mt-3">Line-wise planned quantity</h6>
+        <table class="table table-sm mb-0"><thead><tr><th>Factory</th><th>Line</th><th>Plan ID</th><th class="text-end">Qty</th><th>Start</th><th>End</th></tr></thead><tbody>
+        @foreach (var r in Model.LineWise) { <tr><td>@r.Factory</td><td>@r.Line</td><td>@r.Opl</td><td class="text-end">@r.Qty.ToString("N0")</td><td>@r.Start.ToString("dd-MM-yyyy")</td><td>@r.End.ToString("dd-MM-yyyy")</td></tr> }
+        </tbody></table>
+    }
+    @if (Model.Timeline.Count > 0)
+    {
+        <h6 class="mt-3">Order timeline (planned pieces per day)</h6>
+        <div class="table-wrap" style="max-height:none"><table class="table table-sm mb-0"><thead><tr><th>Date</th>@foreach (var (d, _) in Model.Timeline) { <th class="text-end">@d.ToString("dd-MM")</th> }</tr></thead>
+            <tbody><tr><td>Sewing</td>@foreach (var (_, q) in Model.Timeline) { <td class="text-end">@q.ToString("N0")</td> }</tr></tbody></table></div>
+    }
+    @if (canEdit && Model.Opls.Count > 0)
+    {
+        <form method="post" action="/Orders/UploadProduced" enctype="multipart/form-data" class="toolbar mt-3">
+            @Html.AntiForgeryToken()<input type="hidden" name="id" value="@o.Id" />
+            <div><label class="small text-muted d-block">Upload produced quantities (.xlsx / .csv with columns Opl, Line, Date, Qty)</label><input type="file" name="file" accept=".xlsx,.csv" class="form-control form-control-sm" required /></div>
+            <button class="btn btn-sm btn-outline-primary">Upload produced qty</button>
+        </form>
+    }
+</div>
+
+<div class="card-lite">
+    <h6 id="tna">TnA details</h6>
+    @if (steps.Count == 0)
+    {
+        <div class="empty">No TnA assigned.</div>
+    }
+    else
+    {
+        var total = steps.Max(s => s.TargetDate.DayNumber) - steps.Min(s => s.TargetDate.DayNumber);
+        <p class="mb-2">@(o.TnaId != null ? Html.Raw($"<span class='chip'>{o.TnaId}</span> ") : null)Template <strong>@o.TnaTemplate?.Name</strong> · @steps.Count(s => s.Status == StepStatus.Done)/@steps.Count complete · spans @total days
+            · Critical path: @foreach (var id in Model.CriticalPath) { var ts = steps.FirstOrDefault(x => x.TemplateStepId == id); <span class="chip crit">@ts?.TemplateStep?.LibraryStep?.Name</span> }</p>
+        <div class="table-wrap" style="max-height:none"><table class="table table-sm mb-0"><thead><tr><th>#</th><th>Step</th><th>Stage</th><th>Team</th><th>Target</th><th>Expected</th><th>Completed</th><th>Delay</th><th>Status</th></tr></thead><tbody>
+        @foreach (var s in steps)
+        {
+            var delay = TnaRules.DelayDays(s.TargetDate, s.CompletedDate, today); var band = TnaRules.DelayBand(delay, Model.Config.TnaSlightMajorDays);
+            <tr><td>@s.Seq</td><td>@s.TemplateStep?.LibraryStep?.Name @(s.TemplateStep?.Critical == true ? Html.Raw("<span class='chip crit'>critical</span>") : null)</td><td>@(s.TemplateStep?.LibraryStep is { } ls ? TnaRules.StageLabel(ls.Stage) : "")</td><td>@s.ResponsibleTeam?.Name</td>
+                <td>@s.TargetDate.ToString("dd-MM-yyyy")</td><td>@s.ExpectedDate?.ToString("dd-MM-yyyy")</td><td>@s.CompletedDate?.ToString("dd-MM-yyyy")</td>
+                <td>@(delay > 0 ? Html.Raw($"<span class='badge badge-delay-{band.ToLower()}'>{delay} d {band}</span>") : Html.Raw("<span class='badge badge-delay-none'>on time</span>"))</td><td>@s.Status</td></tr>
+        }
+        </tbody></table></div>
+    }
+    @if (canTna)
+    {
+        @if (steps.Count > 0)
+        {
+            <form method="post" action="/Tna/AutoUpdate" class="d-inline" data-confirm="Recalculate the expected dates of open steps from the latest plan? Completed dates never change.">@Html.AntiForgeryToken()<input type="hidden" name="orderId" value="@o.Id" /><button class="btn btn-sm btn-primary mt-3">Auto Update from plan</button></form>
+        }
+        <form method="post" action="/Tna/Reassign" class="toolbar mt-3" data-confirm="Swap this order's TnA template? Completed dates are kept.">
+            @Html.AntiForgeryToken()<input type="hidden" name="orderId" value="@o.Id" />
+            <select name="templateId" class="form-select form-select-sm">@foreach (var t in Model.Templates) { <option value="@t.Id" selected="@(t.Id == o.TnaTemplateId)">@t.Name</option> }</select>
+            <button class="btn btn-sm btn-outline-primary" @(Model.Templates.Count == 0 ? "disabled" : "")>@(steps.Count == 0 ? "Assign TnA" : "Re-Assign")</button>
+        </form>
+    }
+</div>
+
+@if (canEdit)
+{
+    var pmSteps = Model.ProcessMap?.Steps.OrderBy(x => x.Seq).ToList() ?? new List<ProcessMapStep>();
+    <div class="modal fade" id="pmModal" tabindex="-1"><div class="modal-dialog"><form method="post" action="/Orders/SaveProcessMap" class="modal-content">
+        @Html.AntiForgeryToken()<input type="hidden" name="id" value="@o.Id" />
+        <div class="modal-header"><h6 class="modal-title">Create process map</h6><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+        <div class="modal-body"><div id="pmRows">
+            @for (var i = 0; i < Math.Max(1, pmSteps.Count); i++)
+            {
+                var st = i < pmSteps.Count ? pmSteps[i] : null;
+                <div class="d-flex gap-2 mb-2 pm-row"><b class="pt-1" style="width:80px">Process @(i + 1)</b>
+                    <select name="name" class="form-select form-select-sm"><option value="">Select</option>@foreach (var pn in LineLoom.Controllers.OrdersController.Processes) { <option selected="@(st?.ProcessName == pn)">@pn</option> }</select>
+                    <input name="workContent" type="number" min="0" step="0.01" class="form-control form-control-sm" placeholder="Work content" value="@(st?.WorkContent.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture))" />
+                    <button type="button" class="btn btn-sm btn-outline-danger" onclick="this.closest('.pm-row').remove()">✕</button></div>
+            }
+        </div><button type="button" class="btn btn-sm btn-link p-0" id="pmAdd">+ Add new process</button></div>
+        <div class="modal-footer"><button class="btn btn-sm btn-primary">Save</button></div></form></div></div>
+}
+@section Scripts {
+<script>
+    document.getElementById('pmAdd')?.addEventListener('click', () => { const r = document.querySelector('.pm-row'); const c = r.cloneNode(true); c.querySelector('select').value = ''; c.querySelector('input').value = ''; c.querySelector('b').textContent = 'Process ' + (document.querySelectorAll('.pm-row').length + 1); document.getElementById('pmRows').appendChild(c); });
+</script>
+<script src="~/js/split.js" asp-append-version="true"></script>
+<script>
+    (() => {
+        const data = JSON.parse(document.getElementById('splitData').textContent), back = location.pathname + '#allocation';
+        document.getElementById('splitBtn')?.addEventListener('click', () => LLSplit.open(data, { returnUrl: back }));
+        document.querySelectorAll('[data-drop]').forEach(b => b.addEventListener('click', () => {
+            if (data.orders[0].splits.length > 1) LLSplit.open(data, { dropFactory: b.dataset.drop, returnUrl: back });
+            else if (confirm(`Remove the allocation to ${b.dataset.name}? Its plans are removed too.`)) document.getElementById('removeAlloc').submit();
+        }));
+    })();
+</script>
+}

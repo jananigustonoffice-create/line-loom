@@ -1,0 +1,84 @@
+@using LineLoom.Domain
+@model LineLoom.Controllers.StepPanelVm
+@{
+    var s = Model.Step; var o = Model.Order; var name = s.TemplateStep?.LibraryStep?.Name; var lib = s.TemplateStep?.LibraryStep;
+    string D(DateOnly? d) => d?.ToString("dd-MM-yyyy") ?? "--";
+    var delivery = o.PoLines.Count == 0 ? (DateOnly?)null : o.PoLines.Min(p => p.DeliveryDate);
+    var pid = "sp" + s.Id.ToString("N");
+    var wa = Uri.EscapeDataString($"{o.OrderKey} · {name} · target {D(s.TargetDate)}" + (s.ExpectedDate != null ? $" · expected {D(s.ExpectedDate)}" : ""));
+}
+<div class="step-panel" id="@pid">
+    <div class="sp-grid">
+        <div><div class="small text-muted">Responsible team</div>@(s.ResponsibleTeam?.Name ?? "--")</div>
+        <div><div class="small text-muted">People in charge</div>@(s.People.Count == 0 ? "--" : string.Join(", ", s.People.Select(p => p.User?.Name)))</div>
+        <div><div class="small text-muted">Pre-requisite</div>
+            @if (Model.Prereqs.Count == 0) { <text>None</text> }
+            @foreach (var p in Model.Prereqs) { <div>@p.TemplateStep?.LibraryStep?.Name : @(p.People.FirstOrDefault()?.User?.Name ?? "--") : @TnaRules.PrereqStatus(p.Status, p.TargetDate, p.CompletedDate, Model.Today)</div> }</div>
+        <div><div class="small text-muted">Build allowance</div>@(s.TemplateStep?.DurationDays > 0 ? $"{s.TemplateStep.DurationDays} days" : "--")</div>
+        <div><div class="small text-muted">Date from plan</div>@D(s.DateFromPlan)@if (!string.IsNullOrEmpty(lib?.Anchor)) { <span class="pill pill-info ms-1">@lib.Anchor</span> }</div>
+        <div><div class="small text-muted">Target date</div>@D(s.TargetDate)</div>
+        <div><div class="small text-muted">Expected date</div>@D(s.ExpectedDate)</div>
+        <div><div class="small text-muted">Completed date</div>@D(s.CompletedDate)</div>
+    </div>
+    <div class="small fw-bold mt-2">Order details</div>
+    <div class="sp-grid">
+        <div><div class="small text-muted">Order Id</div><a href="/Orders/Details/@o.Id">@o.OrderKey</a></div>
+        <div><div class="small text-muted">Buyer</div>@o.Buyer?.Name</div>
+        <div><div class="small text-muted">Style</div>@o.Style</div>
+        <div><div class="small text-muted">Product type</div>@(string.Join(", ", o.Products.Select(p => p.ProductType?.Name).Where(n => n != null)) is { Length: > 0 } pt ? pt : "--")</div>
+        <div><div class="small text-muted">Season</div>@(o.Season ?? "--")</div>
+        <div><div class="small text-muted">Color</div>@o.Color</div>
+        <div><div class="small text-muted">PO</div>@o.BuyerPo</div>
+        <div><div class="small text-muted">Order qty</div>@o.PoLines.Sum(p => p.OrderQty).ToString("N0")</div>
+        <div><div class="small text-muted">Delivery date</div>@D(delivery)</div>
+        <div><div class="small text-muted">Factory</div>@(o.Splits.Count == 0 ? "--" : string.Join(", ", o.Splits.Select(x => x.Factory?.Name).Distinct()))</div>
+    </div>
+    @if (Model.CanAct)
+    {
+        <form method="post" action="/Tna/SaveStep" class="d-flex flex-wrap gap-2 align-items-end mt-3 sp-save">
+            @Html.AntiForgeryToken()<input type="hidden" name="id" value="@s.Id" /><input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+            <div><label class="small mb-0" for="@(pid)e">Expected date</label><input id="@(pid)e" type="date" name="expected" class="form-control form-control-sm" value="@s.ExpectedDate?.ToString("yyyy-MM-dd")" data-target="@s.TargetDate.ToString("yyyy-MM-dd")" @(s.Status == StepStatus.Done ? "disabled" : "") /></div>
+            <div><label class="small mb-0" for="@(pid)r">Delay reason <span class="text-danger d-none" data-req>(required)</span></label>
+                <select id="@(pid)r" name="delayReason" class="form-select form-select-sm" @(s.Status == StepStatus.Done ? "disabled" : "")><option value="">--</option>@foreach (var rs in LineLoom.Controllers.StepPanelVm.DelayReasons) { <option selected="@(s.DelayReason == rs)">@rs</option> }</select></div>
+            <div class="flex-grow-1" style="min-width:220px"><label class="small mb-0" for="@(pid)n">Additional details</label><input id="@(pid)n" name="notes" maxlength="2000" class="form-control form-control-sm" placeholder="Notes for the team" value="@s.AdditionalDetails" /></div>
+            @if (s.Status == StepStatus.Done) { <input type="hidden" name="expected" value="@s.ExpectedDate?.ToString("yyyy-MM-dd")" /><input type="hidden" name="delayReason" value="@s.DelayReason" /> }
+            <button class="btn btn-sm btn-outline-primary" disabled data-save>Save</button>
+        </form>
+        <div class="d-flex flex-wrap gap-2 mt-2">
+            @if (s.Status == StepStatus.NotStarted)
+            {
+                <form method="post" action="/Tna/Start">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@s.Id" /><input type="hidden" name="returnUrl" value="@Model.ReturnUrl" /><button class="btn btn-sm btn-outline-primary">Mark as in progress</button></form>
+            }
+            @if (s.Status != StepStatus.Done)
+            {
+                <form method="post" action="/Tna/Complete" data-confirm="Mark '@name' on @o.OrderKey as complete?">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@s.Id" /><input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+                    <button class="btn btn-sm btn-success" @(Model.PrereqsDone ? "" : "disabled title=\"Complete the pre-requisite step first\"")>Mark as complete</button></form>
+            }
+            else
+            {
+                <form method="post" action="/Tna/Reopen" data-confirm="Re-open '@name'? Its completed date will be cleared.">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@s.Id" /><input type="hidden" name="returnUrl" value="@Model.ReturnUrl" /><button class="btn btn-sm btn-outline-secondary">Re-open step</button></form>
+            }
+            <a class="btn btn-sm btn-outline-success" target="_blank" rel="noopener" href="https://wa.me/?text=@wa">Share on WhatsApp</a>
+            @if (s.TemplateStep?.Critical == true && Model.ApprovalsEnabled && s.Status != StepStatus.Done)
+            {
+                <button type="button" class="btn btn-sm btn-link" data-bs-toggle="collapse" data-bs-target="#@(pid)rq">Request target change</button>
+            }
+        </div>
+        @if (s.TemplateStep?.Critical == true && Model.ApprovalsEnabled && s.Status != StepStatus.Done)
+        {
+            <form method="post" action="/Tna/RequestChange" class="collapse mt-2 card-lite" id="@(pid)rq">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@s.Id" /><input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+                <div class="small text-muted mb-2">Current target @D(s.TargetDate). An approver must accept the change (see TnA › Approvals).</div>
+                <div class="d-flex flex-wrap gap-2 align-items-end">
+                    <div><label class="small mb-0">New target</label><input type="date" name="newTarget" class="form-control form-control-sm" value="@s.TargetDate.ToString("yyyy-MM-dd")" required /></div>
+                    <div class="flex-grow-1"><label class="small mb-0">Reason</label><input name="reason" class="form-control form-control-sm" required /></div>
+                    <button class="btn btn-sm btn-primary">Send request</button>
+                </div>
+            </form>
+        }
+    }
+    else
+    {
+        <div class="text-muted small mt-2">You can view this step, but only its owners (or a merchandiser) can update it.</div>
+        <a class="btn btn-sm btn-outline-success mt-1" target="_blank" rel="noopener" href="https://wa.me/?text=@wa">Share on WhatsApp</a>
+    }
+</div>

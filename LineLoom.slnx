@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="LineLoom.Tests/LineLoom.Tests.csproj" />
+  <Project Path="LineLoom/LineLoom.csproj" />
+</Solution>

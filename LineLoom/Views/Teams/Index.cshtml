@@ -1,0 +1,63 @@
+@model List<LineLoom.Domain.Team>
+@{ ViewData["Title"] = "Teams"; var counts = (Dictionary<Guid, int>)ViewBag.Counts; }
+<a href="/Employees" class="small">← Employee List</a>
+<div class="row g-3 mt-1">
+    <div class="col-lg-7">
+        <section class="card-lite">
+            <h6>Team listing</h6>
+            <div class="table-wrap" style="max-height:60vh"><table class="table table-sm align-middle mb-0 no-stack">
+                <thead><tr><th>Team</th><th>Employees</th><th></th></tr></thead><tbody>
+                @foreach (var t in Model)
+                {
+                    var n = counts.GetValueOrDefault(t.Id);
+                    <tr>
+                        <td><span data-name="@t.Id">@t.Name</span>
+                            <form method="post" action="/Teams/Rename" class="d-none gap-1" data-rename="@t.Id">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@t.Id" />
+                                <input name="name" class="form-control form-control-sm" value="@t.Name" required maxlength="200" aria-label="New name for @t.Name" style="width:220px" />
+                                <button class="btn btn-sm btn-primary">Save</button><button type="button" class="btn btn-sm btn-outline-secondary" data-cancel="@t.Id">Cancel</button></form></td>
+                        <td>@if (n > 0) { <a href="/Employees?team=@t.Id">@n</a> } else { <text>0</text> }</td>
+                        <td class="text-end text-nowrap">
+                            <button type="button" class="btn btn-sm btn-outline-secondary" data-edit="@t.Id">Rename</button>
+                            <form method="post" action="/Teams/Delete" class="d-inline" data-confirm="Delete team '@t.Name'?">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@t.Id" />
+                                <button class="btn btn-sm btn-outline-danger" @(n > 0 ? "disabled title=\"Move its employees to another team first\"" : "")>Delete</button></form>
+                        </td>
+                    </tr>
+                }
+                @if (Model.Count == 0) { <tr><td colspan="3" class="empty">No teams yet. Add the first ones on the right.</td></tr> }
+                </tbody></table></div>
+        </section>
+    </div>
+    <div class="col-lg-5">
+        <form method="post" action="/Teams/Save" class="card-lite" id="addForm">
+            @Html.AntiForgeryToken()
+            <h6>Add teams</h6>
+            <div id="rows" class="row g-2">
+                @for (var i = 0; i < 3; i++) { <div class="col-6"><input class="form-control form-control-sm" name="names" placeholder="Team name" aria-label="New team @(i + 1)" maxlength="200" /></div> }
+            </div>
+            <div class="small text-danger mt-2 d-none" id="dup"></div>
+            <div class="d-flex gap-2 mt-2">
+                <button type="button" class="btn btn-sm btn-outline-primary" id="more">+ Add more</button>
+                <button class="btn btn-sm btn-primary" id="saveNew" disabled>Save new teams</button>
+            </div>
+            <p class="small text-muted mt-2 mb-0">Teams feed the team dropdown on employees and TnA steps. Team names must be unique.</p>
+        </form>
+    </div>
+</div>
+@section Scripts {
+<script>
+(() => {
+    const existing = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.Select(t => t.Name.ToLowerInvariant())));
+    const rows = document.getElementById('rows'), dup = document.getElementById('dup'), save = document.getElementById('saveNew');
+    const check = () => {
+        const vals = [...rows.querySelectorAll('input')].map(i => i.value.trim()).filter(Boolean);
+        const bad = vals.filter((v, k) => existing.includes(v.toLowerCase()) || vals.findIndex(x => x.toLowerCase() === v.toLowerCase()) !== k);
+        dup.textContent = bad.length ? `Already exists: ${[...new Set(bad)].join(', ')}` : ''; dup.classList.toggle('d-none', !bad.length);
+        save.disabled = !vals.length || bad.length > 0;
+    };
+    rows.addEventListener('input', check);
+    document.getElementById('more').onclick = () => { const d = document.createElement('div'); d.className = 'col-6'; d.innerHTML = '<input class="form-control form-control-sm" name="names" placeholder="Team name" maxlength="200">'; rows.appendChild(d); d.firstChild.focus(); };
+    document.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => { const id = b.dataset.edit; document.querySelector(`[data-name="${id}"]`).classList.add('d-none'); const f = document.querySelector(`[data-rename="${id}"]`); f.classList.remove('d-none'); f.classList.add('d-flex'); f.querySelector('input[name=name]').focus(); });
+    document.querySelectorAll('[data-cancel]').forEach(b => b.onclick = () => { const id = b.dataset.cancel; document.querySelector(`[data-name="${id}"]`).classList.remove('d-none'); const f = document.querySelector(`[data-rename="${id}"]`); f.classList.add('d-none'); f.classList.remove('d-flex'); });
+})();
+</script>
+}

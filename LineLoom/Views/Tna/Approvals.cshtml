@@ -1,0 +1,26 @@
+@using LineLoom.Domain
+@model LineLoom.Controllers.ApprovalsVm
+@{ ViewData["Title"] = "Approvals"; }
+@if (!Model.Enabled) { <div class="alert alert-warning">Approvals are switched off. Turn them on in Config Setup › Account level › Approvals.</div> }
+<ul class="nav nav-tabs mb-3">
+    @foreach (var t in new[] { "My Requests", "Pending Approval" }) { <li class="nav-item"><a class="nav-link @(t == Model.Tab ? "active" : "")" href="/Tna/Approvals?tab=@Uri.EscapeDataString(t)">@t</a></li> }
+</ul>
+<div class="table-wrap"><table class="table table-sm align-middle mb-0">
+    <thead><tr><th>Step</th><th>Order</th><th>Requested by</th><th>Current target</th><th>Requested target</th><th>Reason</th><th>Status</th><th>Comment</th><th></th></tr></thead>
+    <tbody>
+    @foreach (var a in Model.Rows)
+    {
+        <tr><td>@a.Step</td><td>@a.OrderKey</td><td>@a.RequestedBy</td><td>@a.Current.ToString("dd-MM-yyyy")</td><td>@a.Requested.ToString("dd-MM-yyyy")</td><td>@a.Reason</td>
+            <td><span class="badge @(a.Status == ApprovalStatus.Approved ? "bg-success" : a.Status == ApprovalStatus.Rejected ? "bg-danger" : "bg-warning text-dark")">@a.Status.ToString().ToUpperInvariant()</span></td><td>@a.Comment</td>
+            <td>
+            @if (a.Status == ApprovalStatus.Pending && Model.Tab == "Pending Approval" && Model.CanDecide)
+            {
+                <form method="post" action="/Tna/Decide" class="d-flex gap-1">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@a.Id" />
+                    <input name="comment" class="form-control form-control-sm" placeholder="Comment" style="width:150px" />
+                    <button class="btn btn-sm btn-primary" name="approve" value="true" data-confirm="Approve moving the target of '@a.Step' on @a.OrderKey to @a.Requested.ToString("dd-MM-yyyy")?">Approve</button>
+                    <button class="btn btn-sm btn-outline-danger" name="approve" value="false" data-confirm="Reject this request? A comment is required.">Reject</button></form>
+            }
+            </td></tr>
+    }
+    @if (Model.Rows.Count == 0) { <tr><td colspan="9" class="empty">No requests. Raise one from TnA Updates on a critical step.</td></tr> }
+    </tbody></table></div>

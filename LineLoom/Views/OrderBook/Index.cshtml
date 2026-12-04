@@ -1,0 +1,331 @@
+@model LineLoom.Controllers.OrderBookVm
+@using LineLoom.Domain
+@{
+    ViewData["Title"] = OrderBookRules.Title(Model.Region);
+    var f = Model.F; var t = Model.Totals;
+    var b = "/OrderBook/" + OrderBookRules.Slug(Model.Region);
+    var ret = Context.Request.Path + Context.Request.QueryString;
+    var today = LineLoom.Services.Clock.Today;
+    string TabUrl(string tab) { var q = Context.Request.Query.Where(k => k.Key is not ("Tab" or "page" or "Focus")).Select(k => $"{k.Key}={Uri.EscapeDataString(k.Value.ToString())}").Append($"Tab={tab}"); return b + "?" + string.Join("&", q); }
+    static string Short(decimal v) => Math.Abs(v) >= 1_000_000 ? (v / 1_000_000).ToString("0.##") + "M" : Math.Abs(v) >= 10_000 ? (v / 1000).ToString("0.#") + "K" : v.ToString("N0");
+    var cols = Model.Columns.Count + (Model.CanEdit ? 1 : 0);
+    int Pct(decimal a, decimal bb) => bb <= 0 ? 0 : (int)Math.Min(100, Math.Round(100m * a / bb));
+    string ChipUrl(string from, string to, bool backlog, string tab)
+    {
+        var q = Context.Request.Query.Where(k => k.Key is not ("From" or "To" or "Year" or "Month" or "page" or "Backlog" or "Tab")).Select(k => $"{k.Key}={Uri.EscapeDataString(k.Value.ToString())}").ToList();
+        q.Add("Tab=" + tab); if (from != "") { q.Add("From=" + from); q.Add("To=" + to); } if (backlog) q.Add("Backlog=true");
+        return b + "?" + string.Join("&", q);
+    }
+    var thisM = today.ToString("yyyy-MM"); var plus2 = today.AddMonths(2).ToString("yyyy-MM"); var nextM = today.AddMonths(1).ToString("yyyy-MM");
+    var yr = today.Year;
+    var chips = new List<(string Label, string Url, bool On)>
+    {
+        ("This month", ChipUrl(thisM, thisM, false, f.Tab), !f.Backlog && f.From == thisM && f.To == thisM),
+        ("Next month", ChipUrl(nextM, nextM, false, f.Tab), !f.Backlog && f.From == nextM && f.To == nextM),
+        ("Next 3 months", ChipUrl(thisM, plus2, false, f.Tab), !f.Backlog && f.From == thisM && f.To == plus2),
+        ("This year", ChipUrl($"{yr}-01", $"{yr}-12", false, f.Tab), !f.Backlog && f.From == $"{yr}-01" && f.To == $"{yr}-12"),
+        ("All dates", ChipUrl("2000-01", "2100-12", false, f.Tab), !f.Backlog && (f.From == "2000-01" || string.IsNullOrEmpty(f.From))),
+    };
+    string QueueUrl(string key)
+    {
+        var ownRange = key is "overdue" or "month";
+        var q = Context.Request.Query.Where(k => k.Key is not ("Tab" or "page" or "Focus" or "Backlog") && !((ownRange || f.Focus is "overdue" or "month") && k.Key is "From" or "To" or "DateBy")).Select(k => $"{k.Key}={Uri.EscapeDataString(k.Value.ToString())}").ToList();
+        q.Add("Tab=Open"); if (key != "open") q.Add("Focus=" + key);
+        if (key == "overdue") { q.Add("From=2000-01"); q.Add("To=2100-12"); }
+        else if (key == "month") { q.Add("From=" + thisM); q.Add("To=" + thisM); }
+        return b + "?" + string.Join("&", q);
+    }
+    var queueCards = new (string Key, string Label, string Hint, string C1, string C2, string Unit, string Icon)[]
+    {
+        ("open", "All open", "everything not yet shipped", "#3b82f6", "#6366f1", "pcs to ship", "<path d='M4 13l2-8h12l2 8'/><path d='M4 13v6h16v-6h-5l-1 2h-4l-1-2z'/>"),
+        ("overdue", "Overdue", "sewing date has passed - needs attention", "#dc2626", "#f43f5e", "pcs still to sew", "<circle cx='12' cy='12' r='9'/><path d='M12 7v5l3 2'/>"),
+        ("month", "Due this month", "required this month", "#dc2626", "#f43f5e", "pcs to ship", "<rect x='3' y='5' width='18' height='16' rx='2'/><path d='M3 10h18M8 3v4M16 3v4'/>"),
+        ("new", "Not started", "no pieces sewn yet", "#dc2626", "#f43f5e", "pcs to sew", "<circle cx='12' cy='12' r='9'/><path d='m10 8 6 4-6 4z'/>"),
+        ("sewing", "In production", "partly sewn", "#8b5cf6", "#6366f1", "pcs still to sew", "<path d='M3 12h4l3-8 4 16 3-8h4'/>"),
+        ("ready", "Ready to ship", "fully sewn, not shipped", "#10b981", "#22c55e", "pcs to ship", "<path d='M2 7h11v9H2zM13 10h4l3 3v3h-7'/><circle cx='6' cy='18' r='1.8'/><circle cx='17' cy='18' r='1.8'/>"),
+    };
+    var partUrl = ChipUrl("2000-01", "2100-12", false, "All") + "&PartCancelled=true";
+}
+<partial name="_BookNav" model="@((Model.Region, "list"))" />
+
+<div class="ob-queues" role="group" aria-label="Work queues — click one to see only those orders">
+    @foreach (var qc in queueCards)
+    {
+        var qv = Model.Queues.GetValueOrDefault(qc.Key);
+        var on = qc.Key == "open" ? string.IsNullOrEmpty(f.Focus) && f.Tab == "Open" && !f.Backlog : f.Focus == qc.Key;
+        <a class="ob-q @(on ? "on" : "") @(qv.N == 0 ? "zero" : "") @(qc.Key is "overdue" or "month" or "new" ? "attn" : "") @(qc.Key is "overdue" or "month" or "new" && qv.N > 0 ? "alert" : "")" style="--d:@qc.C1;--d2:@qc.C2" href="@QueueUrl(qc.Key)" title="@qc.Hint">
+            <svg class="ob-q-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">@Html.Raw(qc.Icon)</svg>
+            <span class="ob-q-l">@qc.Label</span>
+            <span class="ob-q-n"><b data-n="@qv.N">@qv.N.ToString("N0")</b><small>orders</small></span>
+            <span class="ob-q-s">@Short(qv.Pcs) @qc.Unit</span>
+        </a>
+    }
+</div>
+<div class="ob-restored" id="obRestored" hidden>Showing the view you used last time. <a href="@b?Tab=Open" id="obFresh">Start fresh</a></div>
+
+<div class="ob-tabs" role="tablist">
+    @foreach (var tab in new[] { "Open", "Shipped", "Cancelled", "All" })
+    {
+        <a role="tab" class="ob-tab-@tab.ToLowerInvariant() @(tab == f.Tab ? "on" : "")" href="@TabUrl(tab)"><i></i>@tab <span>@Model.TabCounts.GetValueOrDefault(tab).ToString("N0")</span></a>
+    }
+    <span class="ob-chips" aria-label="Quick ranges">
+        @foreach (var c in chips) { <a class="ob-chip @(c.On ? "on" : "")" href="@c.Url">@c.Label</a> }
+        <a class="ob-chip ob-chip-part @(f.PartCancelled ? "on" : "")" href="@(f.PartCancelled ? ChipUrl("2000-01", "2100-12", false, f.Tab) : partUrl)" title="Orders where only some pieces were cancelled">Part cancelled</a>
+    </span>
+</div>
+
+<form method="get" class="toolbar" data-autosubmit title="Filters apply automatically">
+    <input type="hidden" name="Tab" value="@f.Tab" />
+    <input type="hidden" name="pageSize" value="@Model.Page.PageSize" />
+    <input name="Q" id="obSearch" class="form-control form-control-sm ob-search" placeholder="Search PO, contract, model, colour…  ( / )" value="@f.Q" style="width:260px" />
+    <partial name="_MonthRange" model="@((f, Model.Years))" />
+    <select name="Segment" class="form-select form-select-sm"><option value="">Segment</option>@foreach (var s in Model.Segments) { <option selected="@(f.Segment == s)">@s</option> }</select>
+    <select name="Category" class="form-select form-select-sm"><option value="">Main category</option>@foreach (var s in Model.Categories) { <option selected="@(f.Category == s)">@s</option> }</select>
+    <select name="Factory" class="form-select form-select-sm"><option value="">Factory</option>@foreach (var s in Model.Factories) { <option selected="@(f.Factory == s)">@s</option> }</select>
+    <select name="Location" class="form-select form-select-sm"><option value="">Line / location</option>@foreach (var s in Model.Locations) { <option selected="@(f.Location == s)">@s</option> }</select>
+    <label class="form-check-label small d-flex align-items-center gap-1"><input type="checkbox" class="form-check-input" name="Backlog" value="true" checked="@f.Backlog" /> Backlog only</label>
+    <button class="btn btn-sm btn-outline-primary">Apply</button>
+    <a class="btn btn-sm btn-link" href="@b?Tab=@f.Tab">Clear</a>
+</form>
+
+<form method="post" id="bulk">
+    @Html.AntiForgeryToken()<input type="hidden" name="returnUrl" value="@ret" />
+    <div class="toolbar">
+        @if (Model.CanEdit)
+        {
+            <a class="btn btn-sm btn-primary" href="@b/New">+ New order</a>
+            <div class="dropdown">
+                <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bulk disabled>⋮ With ticked</button>
+                <ul class="dropdown-menu">
+                    @if (f.Tab == "Cancelled") { <li><button class="dropdown-item" formaction="@b/Cancel" name="undo" value="true" data-confirm="Restore the ticked orders to the order book?">Restore (un-cancel)</button></li> }
+                    else { <li><button class="dropdown-item" formaction="@b/Cancel" data-confirm="Mark the ticked orders as cancelled?">Mark as cancelled</button></li> }
+                    <li><button class="dropdown-item text-danger" formaction="@b/Delete" data-confirm="Permanently delete the ticked orders and their production history? This cannot be undone.">Delete</button></li>
+                </ul>
+            </div>
+        }
+        <div class="dropdown" id="obColPick">
+            <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">▥ Columns <span class="panel-count" id="obHiddenCount" hidden></span></button>
+            <div class="dropdown-menu ob-colmenu p-2">
+                <input type="search" class="form-control form-control-sm mb-2" placeholder="Find column…" data-ob-find aria-label="Find column" />
+                <div class="d-flex flex-wrap gap-1 mb-2">
+                    <button type="button" class="btn btn-sm btn-outline-primary" data-ob-all>Show all</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-ob-group="month">Hide month columns</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-ob-group="calc">Hide calculated</button>
+                </div>
+                <div class="ob-collist">
+                    @foreach (var c in Model.Columns)
+                    {
+                        <label class="form-check" data-ob-item="@c.Header.ToLowerInvariant()"><input type="checkbox" class="form-check-input" value="@c.Header" data-month="@(c.Month ? "1" : null)" data-calc="@(c.Calc ? "1" : null)" checked /> <span class="form-check-label @(c.Calc ? "text-muted" : "")">@c.Header</span></label>
+                    }
+                </div>
+            </div>
+        </div>
+        @if (Model.CanEdit) { <a class="btn btn-sm btn-outline-secondary" href="@b/Import">⇪ Import Excel</a> }
+        <a class="btn btn-sm btn-outline-success" id="obExport" href="@b/Export@(Context.Request.QueryString)">⇩ Export Excel</a>
+        <div class="ob-seg ms-auto" role="group" aria-label="Columns view">
+            <button type="button" data-ob-preset="essential" title="Only the key columns">Essential</button>
+            <button type="button" data-ob-preset="all" title="Every column of the Excel sheet">All Excel columns</button>
+        </div>
+        <div class="ob-seg" role="group" aria-label="Row density">
+            <button type="button" data-ob-dens="roomy">Comfortable</button>
+            <button type="button" data-ob-dens="tight">Compact</button>
+        </div>
+    </div>
+    <div class="ob-totals">
+        <b>@t.Lines.ToString("N0")</b> orders · <b>@Short(t.Qty)</b> pcs · @Short(t.Minutes) min
+        <span class="ob-sep"></span>Produced <b>@Pct(t.Produced, t.Qty) %</b> <span class="ob-bar"><b style="--p:@Pct(t.Produced, t.Qty)%;--c:#14b8a6"></b></span>
+        <span class="ob-sep"></span>Shipped <b>@Pct(t.Shipped, t.Qty) %</b> <span class="ob-bar"><b style="--p:@Pct(t.Shipped, t.Qty)%;--c:#22c55e"></b></span>
+        <span class="ob-sep"></span><b>@Short(t.ToBeSewn)</b> pcs to sew · <b>@Short(t.Balance)</b> pcs to ship
+        @if (t.Fob > 0) { <span class="ob-sep"></span><span>FOB <b>@Short(t.Fob)</b></span> }
+        <span class="ob-rows">Rows
+            @foreach (var (size, text) in new[] { (20, "20"), (50, "50"), (0, "All") })
+            {
+                var keep = Context.Request.Query.Where(k => k.Key is not ("page" or "pageSize")).Select(k => $"{k.Key}={Uri.EscapeDataString(k.Value.ToString())}").Append($"pageSize={size}");
+                <a class="@(Model.Page.PageSize == size ? "on" : "")" href="@(b)?@string.Join("&", keep)">@text</a>
+            }
+        </span>
+    </div>
+    <div class="table-wrap ob-table" id="obTable" data-no-rowlink>
+        <table class="table table-hover table-sm align-middle mb-0">
+            <thead><tr>
+                @if (Model.CanEdit) {<th class="ob-pin ob-pin1"><input type="checkbox" class="check-all" aria-label="Select all" /></th>}
+                @foreach (var c in Model.Columns)
+                {
+                    <th data-c="@c.Header" class="@(c.Calc ? "calc" : "") @(c.Kind is ObKind.Po ? "ob-pin ob-pin2" : "") @(c.Kind is ObKind.Int or ObKind.Dec or ObKind.Min or ObKind.Money ? "text-end" : "")" title="@(c.Calc ? "Calculated" : null)">@c.Header</th>
+                }
+            </tr></thead>
+            <tbody>
+            @foreach (var e in Model.Page.Items)
+            {
+                var backlog = e.IsBacklog(today);
+                <tr class="@(e.Cancelled ? "ob-cancel" : backlog ? "ob-backlog" : "")" data-id="@e.Id">
+                    @if (Model.CanEdit) {<td class="ob-pin ob-pin1"><input type="checkbox" class="row-check" name="ids" value="@e.Id" aria-label="Select @e.MiePo" /></td>}
+                    @foreach (var c in Model.Columns)
+                    {
+                        var v = c.Value(e);
+                        var cls = (c.Calc ? "calc " : "") + (c.Bold ? "fw-semibold " : "") + (c.Kind is ObKind.Int or ObKind.Dec or ObKind.Min or ObKind.Money ? "text-end " : "")
+                            + (c.Kind is ObKind.Po ? "ob-pin ob-pin2 " : "") + (c.Month ? "ob-m " : "")
+                            + (backlog && c.Kind == ObKind.Date && c.Header.Length <= 8 && c.Header.StartsWith("REQ DATE", StringComparison.OrdinalIgnoreCase) ? "ob-late " : "");
+                        var bar = c.Header == "Production complete" ? $"--p:{Pct(e.ProducedQty, e.Qty)}%;--bc:20,184,166" : c.Header.StartsWith("Shipped Qty") && c.Kind == ObKind.Int ? $"--p:{Pct(e.ShippedQty, e.Qty)}%;--bc:34,197,94" : null;
+                        if (bar != null) { cls += "ob-data "; }
+                        switch (c.Kind)
+                        {
+                            case ObKind.Po: <td data-c="@c.Header" class="@cls"><a href="@b/Edit/@e.Id">@v</a></td> break;
+                            case ObKind.Comment: <td data-c="@c.Header" class="small text-muted ob-cmt" title="@v">@v</td> break;
+                            case ObKind.Status:
+                                var st = v as string ?? "";
+                                <td data-c="@c.Header" class="@cls">@if (st.Length > 0) { <span class="ob-st ob-st-@st.ToLowerInvariant()">@st</span> }</td> break;
+                            default:
+                                var isQty = e.CancelledQty > 0 && c.Kind == ObKind.Int && c.Bold && c.Header.Equals("QTY", StringComparison.OrdinalIgnoreCase);
+                                <td data-c="@c.Header" class="@cls @(isQty ? "ob-partq" : "")" style="@bar" title="@(isQty ? $"Original {e.OriginalQty:N0} · cancelled {e.CancelledQty:N0}" : null)">@OrderBookColumns.Show(c.Kind, v)</td> break;
+                        }
+                    }
+                </tr>
+            }
+            @if (Model.Page.Total == 0)
+            {
+                <tr><td colspan="@cols" class="empty"><b>No orders match these filters.</b><br />Try <a href="@ChipUrl("2000-01", "2100-12", false, f.Tab)">All dates</a> or clear the filters. @if (Model.CanEdit) { <span><a href="@b/Import">Import your Excel workbook</a> or <a href="@b/New">add an order</a>.</span> }</td></tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</form>
+<partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />
+
+<div class="offcanvas offcanvas-end ob-drawer" tabindex="-1" id="obDrawer" aria-labelledby="obDrawerT">
+    <div class="offcanvas-header">
+        <div class="min-w-0"><div class="ob-d-sub" id="obDrawerS"></div><h5 class="offcanvas-title" id="obDrawerT"></h5></div>
+        <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+    </div>
+    <div class="offcanvas-body" id="obDrawerB"></div>
+    <div class="ob-d-foot">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="obPrev" title="Previous row (up arrow)">‹ Prev</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="obNext" title="Next row (down arrow)">Next ›</button>
+        @if (Model.CanEdit) { <a class="btn btn-sm btn-outline-danger" id="obPart" href="#" title="Cancel some of the pieces, keep the rest">Cancel part…</a> }
+        <a class="btn btn-sm btn-primary ms-auto" id="obOpen" href="#">@(Model.CanEdit ? "Open & edit" : "Open")</a>
+    </div>
+</div>
+<style id="obHideCss"></style>
+@section Scripts {
+<script>
+(() => {
+    // remember each person's last view of this book: opening the bare link brings it back
+    const vkey = 'lineloom.orderbook.view.@OrderBookRules.Slug(Model.Region)';
+    // dates are not brought back (except for the overdue / this-month queues): the book always opens on the current year
+    if (!location.search) {
+        const saved = new URLSearchParams(localStorage.getItem(vkey) || '');
+        if (!['overdue', 'month'].includes(saved.get('Focus'))) ['From', 'To', 'Year', 'Month'].forEach(k => saved.delete(k));
+        const last = saved.toString() ? '?' + saved : ''; if (last) { sessionStorage.setItem('obRestored', '1'); location.replace(location.pathname + last); return; } }
+    else localStorage.setItem(vkey, location.search);
+    if (sessionStorage.getItem('obRestored') === '1') { sessionStorage.removeItem('obRestored'); document.getElementById('obRestored').hidden = false; }
+    // Excel-style "hide columns": remembered per book in this browser, and left out of Export Excel
+    const key = 'lineloom.orderbook.hidden.@OrderBookRules.Slug(Model.Region)';
+    const pick = document.getElementById('obColPick'), css = document.getElementById('obHideCss');
+    const boxes = [...pick.querySelectorAll('.ob-collist input')];
+    const exp = document.getElementById('obExport'), base = exp.getAttribute('href'), count = document.getElementById('obHiddenCount');
+    let hidden = new Set();
+    try { hidden = new Set(JSON.parse(localStorage.getItem(key) || '[]')); } catch { }
+    const apply = () => {
+        const present = boxes.map(b => b.value).filter(h => hidden.has(h));
+        boxes.forEach(b => b.checked = !hidden.has(b.value));
+        css.textContent = present.map(h => `.ob-table [data-c="${CSS.escape(h)}"]{display:none}`).join(' ');
+        count.hidden = present.length === 0; count.textContent = present.length + ' hidden';
+        exp.href = present.length ? base + (base.includes('?') ? '&' : '?') + present.map(h => 'hide=' + encodeURIComponent(h)).join('&') : base;
+        localStorage.setItem(key, JSON.stringify([...hidden]));
+    };
+    boxes.forEach(b => b.addEventListener('change', () => { b.checked ? hidden.delete(b.value) : hidden.add(b.value); apply(); }));
+    pick.querySelector('[data-ob-all]').addEventListener('click', () => { hidden.clear(); apply(); });
+    pick.querySelectorAll('[data-ob-group]').forEach(btn => btn.addEventListener('click', () => {
+        boxes.filter(b => b.dataset[btn.dataset.obGroup]).forEach(b => hidden.add(b.value)); apply();
+    }));
+    pick.querySelector('[data-ob-find]').addEventListener('input', e => {
+        const q = e.target.value.trim().toLowerCase();
+        pick.querySelectorAll('[data-ob-item]').forEach(l => l.hidden = q && !l.dataset.obItem.includes(q));
+    });
+    // --- view presets: Essential (key columns) or All Excel columns
+    const ESS = ['req date', 'contract no', 'week', 'mie po', 'model', 'quality', 'colour', 'qty', 'location', 'main category', 'category', 'production complete', 'to be sew', 'shipped qty', 'balance to ship', 'status', 'cancelled qty', 'comments'];
+    const presetBtns = [...document.querySelectorAll('[data-ob-preset]')];
+    const essentialSet = () => new Set(boxes.map(b => b.value).filter(h => !ESS.includes(h.toLowerCase())));
+    const markPreset = () => {
+        const e = essentialSet(), isEss = e.size === hidden.size && [...e].every(h => hidden.has(h));
+        presetBtns.forEach(p => p.classList.toggle('on', p.dataset.obPreset === 'essential' ? isEss : hidden.size === 0));
+    };
+    presetBtns.forEach(p => p.addEventListener('click', () => { hidden = p.dataset.obPreset === 'essential' ? essentialSet() : new Set(); apply(); markPreset(); }));
+    boxes.forEach(b => b.addEventListener('change', markPreset));
+    pick.querySelectorAll('[data-ob-all],[data-ob-group]').forEach(x => x.addEventListener('click', markPreset));
+    if (localStorage.getItem(key) === null) hidden = essentialSet();   // first visit: the tidy Essential view
+    apply(); markPreset();
+
+    // --- row density
+    const tbl = document.getElementById('obTable'), dkey = 'lineloom.orderbook.density';
+    const setD = d => { tbl.classList.toggle('ob-tight', d === 'tight'); document.querySelectorAll('[data-ob-dens]').forEach(x => x.classList.toggle('on', x.dataset.obDens === d)); localStorage.setItem(dkey, d); };
+    document.querySelectorAll('[data-ob-dens]').forEach(x => x.addEventListener('click', () => setD(x.dataset.obDens)));
+    setD(localStorage.getItem(dkey) || 'roomy');
+
+    // --- "/" jumps to search
+    document.addEventListener('keydown', e => {
+        if (e.key === '/' && !e.ctrlKey && !e.metaKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) { e.preventDefault(); const q = document.getElementById('obSearch'); q.focus(); q.select(); }
+    });
+
+    // --- quick view: click a row to see the whole line without leaving the list
+    const dEl = document.getElementById('obDrawer'), dB = document.getElementById('obDrawerB'), dT = document.getElementById('obDrawerT'), dS = document.getElementById('obDrawerS');
+    const dOpen = document.getElementById('obOpen'), canvas = bootstrap.Offcanvas.getOrCreateInstance(dEl);
+    const rows = () => [...tbl.querySelectorAll('tbody tr[data-id]')];
+    let cur = null;
+    const numOf = (tr, ...names) => { for (const n of names) { const td = tr.querySelector('td[data-c="' + CSS.escape(n) + '"]'); if (td) return +td.textContent.replace(/[^0-9.-]/g, '') || 0; } return 0; };
+    const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const show = tr => {
+        if (cur) cur.classList.remove('ob-sel');
+        cur = tr; tr.classList.add('ob-sel'); tr.scrollIntoView({ block: 'nearest' });
+        const cell = n => tr.querySelector('td[data-c="' + CSS.escape(n) + '"]');
+        const po = tr.querySelector('a[href*="/Edit/"]');
+        dT.textContent = 'MIE PO ' + (po ? po.textContent.trim() : '');
+        dS.textContent = [cell('MODEL') || cell('Model'), cell('COLOUR') || cell('Colour')].map(c => c ? c.textContent.trim() : '').filter(Boolean).join(' · ');
+        dOpen.href = po ? po.getAttribute('href') + (po.getAttribute('href').includes('?') ? '&' : '?') + 'returnUrl=' + encodeURIComponent(location.pathname + location.search) : '#';
+        const dPart = document.getElementById('obPart'); if (dPart) dPart.href = dOpen.href + '#part';
+        const qty = numOf(tr, 'QTY', 'Qty'), prod = numOf(tr, 'Production complete'), ship = numOf(tr, 'Shipped Qty'), left = numOf(tr, 'To be sew');
+        const pc = qty ? Math.min(100, Math.round(100 * prod / qty)) : 0, sc = qty ? Math.min(100, Math.round(100 * ship / qty)) : 0;
+        const st = cell('Status') ? cell('Status').textContent.trim() : '';
+        let h = '<div class="ob-d-kpis"><div><b>' + qty.toLocaleString() + '</b><span>Ordered</span></div><div><b>' + prod.toLocaleString() + '</b><span>Produced</span></div><div><b>' + left.toLocaleString() + '</b><span>To be sew</span></div><div><b>' + ship.toLocaleString() + '</b><span>Shipped</span></div></div>';
+        h += '<div class="ob-d-prog"><label>Produced <em>' + pc + ' %</em></label><div class="ob-bar" style="--p:' + pc + '%;--c:#14b8a6"><b></b></div><label>Shipped <em>' + sc + ' %</em></label><div class="ob-bar" style="--p:' + sc + '%;--c:#22c55e"><b></b></div></div>';
+        if (st) h += '<div class="mb-2"><span class="ob-st ob-st-' + st.toLowerCase() + '">' + esc(st) + '</span></div>';
+        const groups = { 'Order': '', 'Dates & lead time': '', 'Production & shipping': '', 'Money': '', 'More': '' };
+        let months = '';
+        const where = k => /range|status|mcq|mqc|support|categ\w* number|catogery number/i.test(k) ? 'More'
+            : /production|to be sew|ship|balance/i.test(k) ? 'Production & shipping'
+            : /fob|\bcm\b|cm value/i.test(k) ? 'Money'
+            : /date|lead|diff|month|adju|aduj/i.test(k) ? 'Dates & lead time' : 'Order';
+        tr.querySelectorAll('td[data-c]').forEach(td => {
+            const v = td.textContent.trim(); if (!v) return;
+            const item = '<div class="ob-d-i' + (td.classList.contains('calc') ? ' calc' : '') + '"><dt>' + esc(td.dataset.c) + '</dt><dd>' + esc(v) + '</dd></div>';
+            if (td.classList.contains('ob-m')) months += item; else groups[where(td.dataset.c)] += item;
+        });
+        for (const [name, html] of Object.entries(groups)) if (html) h += '<h6 class="ob-d-h">' + name + '</h6><dl class="ob-d-grid">' + html + '</dl>';
+        if (months) h += '<h6 class="ob-d-h">Production by month</h6><dl class="ob-d-grid">' + months + '</dl>';
+        dB.innerHTML = h; canvas.show();
+    };
+    tbl.addEventListener('click', e => {
+        const tr = e.target.closest('tbody tr[data-id]');
+        if (!tr || e.target.closest('a, input, label, button') || getSelection().toString()) return;
+        show(tr);
+    });
+    const step = d => { const r = rows(), i = r.indexOf(cur) + d; if (cur && r[i]) show(r[i]); };
+    document.getElementById('obPrev').addEventListener('click', () => step(-1));
+    document.getElementById('obNext').addEventListener('click', () => step(1));
+    dEl.addEventListener('hidden.bs.offcanvas', () => { if (cur) cur.classList.remove('ob-sel'); cur = null; });
+    document.addEventListener('keydown', e => { if (!cur) return; if (e.key === 'ArrowDown') { e.preventDefault(); step(1); } if (e.key === 'ArrowUp') { e.preventDefault(); step(-1); } });
+})();
+</script>
+<script>
+(() => {
+    // numbers on the cards count up once when the page opens (skipped for reduced motion)
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    document.querySelectorAll('[data-n]').forEach(el => {
+        const to = +el.dataset.n; if (!to || to < 2) return;
+        const t0 = performance.now(), dur = 800;
+        const tick = now => { const p = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - p, 3); el.textContent = Math.round(to * e).toLocaleString(); if (p < 1) requestAnimationFrame(tick); };
+        el.textContent = '0'; requestAnimationFrame(tick);
+    });
+})();
+</script>
+}

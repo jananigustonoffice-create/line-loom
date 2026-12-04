@@ -1,0 +1,28 @@
+@{ ViewData["Title"] = "Sign in"; }
+<div class="login-shell login-pic">
+    <section class="login-art">
+        <div class="login-brand">
+            <svg viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="lgl" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6d6df7"/><stop offset="1" stop-color="#a855f7"/></linearGradient></defs>
+                <rect width="40" height="40" rx="11" fill="url(#lgl)"/><path d="M12 9v18a3 3 0 0 0 3 3h13" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><path d="M17 9v13h11M22 9v8h6" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="2.2" stroke-linecap="round"/></svg>
+            LineLoom
+        </div>
+        <h2>Plan every line. <br />Deliver every <em>order on time.</em></h2>
+        <p class="lead">One shared plan for production and Time &amp; Action — from order receipt to ex-factory.</p>
+        <div class="login-photo" role="img" aria-label="Planning team reviewing the production schedule on the factory floor"></div>
+    </section>
+    <section class="login-side">
+        <div class="login-card">
+            <h4>Welcome back</h4>
+            <p class="text-muted mb-4">Sign in to your planning workspace</p>
+            <form method="post">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="returnUrl" value="@ViewBag.ReturnUrl" />
+                <div asp-validation-summary="All" class="text-danger small mb-2"></div>
+                <div class="mb-3"><label class="form-label">Username</label><input name="username" class="form-control" autofocus autocomplete="username" required /></div>
+                <div class="mb-4"><label class="form-label">Password</label><input name="password" type="password" class="form-control" autocomplete="current-password" required /></div>
+                <button class="btn btn-primary w-100">Sign in</button>
+            </form>
+            <p class="small text-muted mt-3 mb-0 text-center">Forgot your password? Ask an administrator to reset it.</p>
+        </div>
+    </section>
+</div>

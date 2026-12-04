@@ -1,0 +1,101 @@
+@model LineLoom.Controllers.DashboardVm
+@{
+    ViewData["Title"] = Model.Kind + " Dashboard"; ViewData["Hero"] = false; var action = Model.Kind; var f = Model.F;
+    var hour = DateTime.Now.Hour; var greet = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+    var attention = Model.Kpis.Count(k => k.Tone is "warn" or "bad");
+    string Qs() => Context.Request.QueryString.Value?.TrimStart('?') ?? "";
+}
+<div class="hero">
+    <div><div class="hello">@greet, @User.Identity!.Name</div><div class="sub">@DateTime.Now.ToString("dddd, d MMMM yyyy") · here is your @Model.Kind.ToLower() view at a glance</div></div>
+    <div class="pill"><b>@attention</b> @(attention == 1 ? "area needs" : "areas need") attention</div>
+</div>
+<form method="get" class="toolbar flex-wrap no-print">
+    <select name="buyer" class="form-select form-select-sm" aria-label="Buyer" style="width:190px"><option value="">Buyer</option>@foreach (var b in Model.Buyers) { <option value="@b.Id" selected="@(b.Id == f.Buyer)">@b.Name</option> }</select>
+    <select name="factory" class="form-select form-select-sm" aria-label="Factory" style="width:190px"><option value="">Factory</option>@foreach (var x in Model.Factories) { <option value="@x.Id" selected="@(x.Id.ToString() == f.Factory)">@x.Name</option> }<option value="none" selected="@(f.Factory == "none")">Not allocated</option></select>
+    <select name="season" class="form-select form-select-sm" aria-label="Season" style="width:130px"><option value="">Season</option>@foreach (var s in Model.Seasons) { <option selected="@(s == f.Season)">@s</option> }</select>
+    <input name="style" class="form-control form-control-sm" placeholder="Style" aria-label="Style" value="@f.Style" style="width:120px" />
+    <input name="po" class="form-control form-control-sm" placeholder="PO" aria-label="PO" value="@f.Po" style="width:120px" />
+    <span class="small text-muted d-inline-flex align-items-center gap-1">Delivery
+        <input type="date" name="from" class="form-control form-control-sm" aria-label="Delivery from" value="@f.From?.ToString("yyyy-MM-dd")" style="width:140px" />→
+        <input type="date" name="to" class="form-control form-control-sm" aria-label="Delivery to" value="@f.To?.ToString("yyyy-MM-dd")" style="width:140px" /></span>
+    <button class="btn btn-sm btn-outline-primary">Apply</button>
+    @if (f.Count > 0) { <a class="btn btn-sm btn-link" href="/Dashboards/@action">Clear (@f.Count)</a> }
+    <span class="flex-grow-1"></span>
+    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="window.print()">Export as PDF</button>
+</form>
+<div class="kpi-tiles">
+    @foreach (var k in Model.Kpis)
+    {
+        <a class="kpi-tile @k.Tone" href="@k.Url" title="Open @k.Sub">
+            <span class="kt-label">@k.Label</span>
+            <span class="kt-value">@k.Value</span>
+            <span class="kt-sub">@k.Sub →</span>
+        </a>
+    }
+</div>
+<div class="row g-3">
+@for (var pi = 0; pi < Model.Panels.Count; pi++)
+{
+    var p = Model.Panels[pi]; var hasAct = p.Rows.Any(r => r.ActUrl != null);
+    <div class="col-xl-6" id="panel-@pi">
+        <section class="card-lite h-100 dash-panel" data-panel="@pi">
+            <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+                <h6 class="mb-0">@p.Title<span class="panel-count">@p.Rows.Count</span></h6>
+                <span class="flex-grow-1"></span>
+                <div class="d-flex gap-1 no-print">
+                    <input class="form-control form-control-sm dp-search" placeholder="Search" aria-label="Search @p.Title" style="width:120px;height:28px" />
+                    <a class="btn btn-sm btn-outline-secondary @(p.Rows.Count == 0 ? "disabled" : "")" title="Export to Excel" aria-label="Export @p.Title" href="/Dashboards/Export?kind=@action&panel=@pi&@Qs()">⇪</a>
+                    <button type="button" class="btn btn-sm btn-outline-secondary dp-all" title="View all" aria-label="View all @p.Title">⤢</button>
+                </div>
+            </div>
+            <div class="table-wrap dp-wrap" style="max-height:260px;box-shadow:none">
+                <table class="table table-sm mb-0 dash-table no-stack">
+                    <thead><tr>@foreach (var c in p.Columns) { <th>@c</th> }@if (hasAct) { <th></th> }</tr></thead>
+                    <tbody>
+                    @foreach (var r in p.Rows)
+                    {
+                        <tr>@for (var i = 0; i < r.Cells.Length; i++)
+                            {
+                                var url = i == r.LinkCol && r.OrderId != null ? $"/Orders/Details/{r.OrderId}" : r.CellUrls?.ElementAtOrDefault(i);
+                                <td>@if (url != null) { <a href="@url">@r.Cells[i]</a> } else { @r.Cells[i] }</td>
+                            }
+                            @if (hasAct) { <td class="text-end">@if (r.ActUrl != null) { <a class="btn btn-sm btn-outline-primary py-0" href="@r.ActUrl">@r.ActText</a> }</td> }</tr>
+                    }
+                    <tr class="dp-none @(p.Rows.Count == 0 ? "" : "d-none")"><td colspan="@(p.Columns.Length + (hasAct ? 1 : 0))" class="empty">@(p.Rows.Count == 0 ? "Nothing here — all clear" : "No rows match")</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="d-flex justify-content-between small text-muted mt-1">
+                @if (p.Link != null) { <a href="@p.Link">@p.LinkText</a> } else { <span></span> }
+                <span class="dp-count">@p.Rows.Count rows</span>
+            </div>
+        </section>
+    </div>
+}
+</div>
+<div class="modal fade" id="dpModal" tabindex="-1"><div class="modal-dialog modal-xl"><div class="modal-content">
+    <div class="modal-header"><h6 class="modal-title" id="dpTitle"></h6><button class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body" id="dpBody"></div></div></div></div>
+@section Scripts {
+<script>
+(() => {
+    // per-panel search (filters the rows in place) and "View all" (the whole table in a dialog)
+    document.querySelectorAll('.dash-panel').forEach(p => {
+        const rows = [...p.querySelectorAll('tbody tr:not(.dp-none)')], none = p.querySelector('.dp-none'), cnt = p.querySelector('.dp-count');
+        p.querySelector('.dp-search').addEventListener('input', e => {
+            if (!rows.length) return;
+            const q = e.target.value.trim().toLowerCase(); let n = 0;
+            rows.forEach(r => { const on = !q || r.textContent.toLowerCase().includes(q); r.classList.toggle('d-none', !on); n += on; });
+            none.classList.toggle('d-none', n > 0);
+            cnt.textContent = `${n} rows`;
+        });
+        p.querySelector('.dp-all').addEventListener('click', () => {
+            document.getElementById('dpTitle').textContent = p.querySelector('h6').firstChild.textContent;
+            const t = p.querySelector('table').cloneNode(true); t.querySelectorAll('tr.d-none:not(.dp-none)').forEach(r => r.classList.remove('d-none'));
+            const body = document.getElementById('dpBody'); body.innerHTML = '<div class="table-wrap" style="max-height:70vh"></div>'; body.firstChild.appendChild(t);
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('dpModal')).show();
+        });
+    });
+})();
+</script>
+}

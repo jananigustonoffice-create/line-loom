@@ -1,0 +1,181 @@
+@model LineLoom.Controllers.FactoryListVm
+@using LineLoom.Controllers
+@{
+    ViewData["Title"] = "Factories";
+    bool canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "masters.edit");
+    bool canPlan = User.HasClaim("perm", "*") || User.HasClaim("perm", "planning.edit");
+    var ret = Context.Request.Path + Context.Request.QueryString;
+}
+<div class="stat-grid">
+    <div class="stat"><div class="ico"><svg viewBox="0 0 24 24"><path d="M3 21h18M5 21V9l5 3V9l5 3V5h4v16"/></svg></div><div class="k">Factories</div><div class="v">@Model.Totals[0]</div></div>
+    <div class="stat teal"><div class="ico"><svg viewBox="0 0 24 24"><path d="M3 3v18"/><rect x="6" y="5" width="9" height="4" rx="1.5"/><rect x="10" y="11" width="10" height="4" rx="1.5"/></svg></div><div class="k">Sewing lines</div><div class="v">@Model.Totals[1]</div></div>
+    <div class="stat warn"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/></svg></div><div class="k">Operators on lines</div><div class="v">@Model.Totals[2]</div></div>
+    <div class="stat bad"><div class="ico"><svg viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.2"/></svg></div><div class="k">Product types in use</div><div class="v">@Model.Totals[3]</div></div>
+</div>
+<div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-2">
+    <form method="get" class="d-flex gap-2 flex-wrap">
+        <input name="q" class="form-control form-control-sm" placeholder="Search factory" aria-label="Search factory" value="@Model.Q" style="width:220px" />
+        <select name="cluster" class="form-select form-select-sm" aria-label="Cluster" style="width:180px" onchange="this.form.submit()"><option value="">Cluster</option>@foreach (var c in Model.Clusters) { <option value="@c.Id" selected="@(c.Id == Model.Cluster)">@c.Name</option> }</select>
+        <button class="btn btn-sm btn-outline-primary">Search</button>
+        @if (!string.IsNullOrEmpty(Model.Q) || Model.Cluster != null) { <a class="btn btn-sm btn-link" href="/Factories">Clear</a> }
+    </form>
+    <div class="d-flex gap-2">
+        <a class="btn btn-sm btn-outline-secondary @(Model.Page.Total == 0 ? "disabled" : "")" href="/Factories/Export?q=@Uri.EscapeDataString(Model.Q ?? "")&cluster=@Model.Cluster">Export</a>
+        @if (canEdit)
+        {
+            <a class="btn btn-sm btn-outline-primary" href="/Factories/Edit">+ New factory</a>
+            <button type="button" class="btn btn-sm btn-primary" id="bulkBtn" data-bs-toggle="modal" data-bs-target="#bulkModal" disabled>Bulk Allocate</button>
+        }
+    </div>
+</div>
+<div class="table-wrap">
+    <table class="table table-hover table-sm align-middle mb-0 no-stack">
+        <thead><tr>@if (canEdit) {<th><input type="checkbox" class="check-all form-check-input" aria-label="Select all factories" /></th>}<th>Cluster</th><th>Factory name</th><th>Operator count</th><th>#Sewing lines</th><th>Location</th><th>Allocated product types</th><th></th></tr></thead>
+        <tbody>
+        @foreach (var f in Model.Page.Items)
+        {
+            var pts = Model.ProductTypes.GetValueOrDefault(f.Id) ?? new();
+            var uom = Model.Uom.GetValueOrDefault(f.Id) ?? new();
+            <tr>
+                @if (canEdit) {<td><input type="checkbox" class="row-check form-check-input" form="bulkForm" name="factoryIds" value="@f.Id" data-name="@f.Name" aria-label="Select @f.Name" /></td>}
+                <td>@f.Cluster?.Name</td>
+                <td><button type="button" class="btn btn-link btn-sm p-0 fw-bold" data-detail="@f.Id" title="View details &amp; lines">@f.Name</button> <span class="text-muted small">@f.Code</span></td>
+                <td>@Model.Operators.GetValueOrDefault(f.Id)</td>
+                <td><button type="button" class="btn btn-link btn-sm p-0" data-detail="@f.Id" title="Manage lines">@f.Lines.Count(l => l.IsActive)</button></td>
+                <td>@f.Location</td>
+                <td>@if (canEdit)
+                    {
+                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" title="Edit allocated product types" data-pt="@f.Id" data-name="@f.Name"
+                                data-ids="@string.Join(",", Model.ProductTypeIds.GetValueOrDefault(f.Id) ?? new())" data-used="@string.Join(",", Model.InUse.GetValueOrDefault(f.Id) ?? new())">@((pts.FirstOrDefault() ?? "--").ToUpperInvariant())@if (pts.Count > 1) { <span class="pill pill-info ms-1">+@(pts.Count - 1)</span> }</button>
+                    }
+                    else { @(pts.FirstOrDefault() ?? "--") if (pts.Count > 1) { <span class="pill pill-info ms-1" title="@string.Join(", ", pts)">+@(pts.Count - 1)</span> } }</td>
+                <td class="text-end">
+                    <div class="dropdown">
+                        <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="dropdown" aria-label="Actions for @f.Name">•••</button>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                            <li class="dropdown-header">Actions to be taken</li>
+                            <li><button type="button" class="dropdown-item" data-detail="@f.Id">View details &amp; lines</button></li>
+                            <li><a class="dropdown-item" href="/Factories/Shift/@f.Id">Operators / Shift setup</a></li>
+                            <li><a class="dropdown-item" href="/Factories/Efficiency/@f.Id">Map Product Efficiency</a></li>
+                            @if (canEdit)
+                            {
+                                <li><button type="button" class="dropdown-item" data-uom="@f.Id" data-name="@f.Name" data-map="@System.Text.Json.JsonSerializer.Serialize(uom)">Map UoM</button></li>
+                                <li><button type="button" class="dropdown-item" data-pt="@f.Id" data-name="@f.Name" data-ids="@string.Join(",", Model.ProductTypeIds.GetValueOrDefault(f.Id) ?? new())" data-used="@string.Join(",", Model.InUse.GetValueOrDefault(f.Id) ?? new())">Edit product types</button></li>
+                            }
+                            @if (canPlan) { <li><button type="button" class="dropdown-item" data-machines="@f.Id" data-name="@f.Name">Machine Availability Upload</button></li> }
+                            <li><hr class="dropdown-divider" /></li>
+                            <li><a class="dropdown-item" href="/Board?factory=@f.Id">Open Line Level Board</a></li>
+                            <li><a class="dropdown-item" href="/Board/High">Open High Level Board</a></li>
+                            @if (canEdit) { <li><a class="dropdown-item" href="/Factories/Edit/@f.Id">Edit factory settings</a></li> }
+                        </ul>
+                    </div>
+                </td>
+            </tr>
+        }
+        @if (Model.Page.Total == 0) { <tr><td colspan="8" class="empty">@(string.IsNullOrEmpty(Model.Q) && Model.Cluster == null ? (canEdit ? "No factories yet. Create the first one." : "None are assigned to you.") : "No factories match.")</td></tr> }
+        </tbody>
+    </table>
+</div>
+<partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />
+
+@* ---------- bulk allocate / remove ---------- *@
+<div class="modal fade" id="bulkModal" tabindex="-1"><div class="modal-dialog"><form method="post" action="/Factories/BulkAllocate" id="bulkForm" class="modal-content">
+    @Html.AntiForgeryToken()
+    <div class="modal-header"><h6 class="modal-title">Bulk allocate product types</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body">
+        <div class="btn-group btn-group-sm mb-2" role="group">
+            <input type="radio" class="btn-check" name="mode" id="mAdd" value="add" checked /><label class="btn btn-outline-primary" for="mAdd">Allocate</label>
+            <input type="radio" class="btn-check" name="mode" id="mRem" value="remove" /><label class="btn btn-outline-danger" for="mRem">Remove</label>
+        </div>
+        <div class="small text-muted mb-2" id="bulkInfo"></div>
+        <label class="d-flex gap-2 small mb-1"><input type="checkbox" class="form-check-input" id="ptAll" /> Select all</label>
+        <div class="row g-1">@foreach (var pt in Model.AllProductTypes) { <div class="col-6 col-md-4"><label class="d-flex gap-2 small"><input type="checkbox" class="form-check-input pt-opt" name="productTypeIds" value="@pt.Id" /> @pt.Name</label></div> }</div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="bulkGo">Allocate</button></div>
+</form></div></div>
+
+@* ---------- product types of one factory ---------- *@
+<div class="modal fade" id="ptModal" tabindex="-1"><div class="modal-dialog"><form method="post" action="/Factories/SaveProductTypes" class="modal-content">
+    @Html.AntiForgeryToken()<input type="hidden" name="factoryId" id="ptFactory" /><input type="hidden" name="returnUrl" value="@ret" />
+    <div class="modal-header"><h6 class="modal-title">Allocated product types · <span id="ptName"></span></h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body">
+        <div class="row g-1">@foreach (var pt in Model.AllProductTypes) { <div class="col-6"><label class="d-flex gap-2 small align-items-center"><input type="checkbox" class="form-check-input" name="productTypeIds" value="@pt.Id" data-pt-name="@pt.Name" /> @pt.Name <span class="pill pill-grey d-none" data-in-use title="Has orders in this factory">in use</span></label></div> }</div>
+        <div class="alert alert-warning small py-2 mt-2 d-none" id="ptLost"></div>
+        <div class="small text-muted mt-2">Line efficiency per product type is set in <a href="#" id="ptEffLink">Map Product Efficiency</a>.</div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary">Save</button></div>
+</form></div></div>
+
+@* ---------- details & lines (loaded on demand) ---------- *@
+<div class="modal fade" id="detModal" tabindex="-1"><div class="modal-dialog modal-xl" style="max-width:1000px"><div class="modal-content">
+    <div class="modal-header"><h6 class="modal-title" id="detTitle">Factory</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body" id="detBody"></div></div></div></div>
+
+<div class="modal fade" id="uomModal" tabindex="-1"><div class="modal-dialog modal-sm"><form method="post" action="/Factories/SaveUom" class="modal-content">
+    @Html.AntiForgeryToken()<input type="hidden" name="factoryId" id="uomFactory" />
+    <div class="modal-header"><h6 class="modal-title">Enter UoM · <span id="uomName"></span></h6><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+    <div class="modal-body">
+        @foreach (var d in FactoriesController.Departments)
+        {
+            <label class="d-block mb-2"><span class="small text-muted d-block">@d @(d == "Sewing" ? "*" : "")</span><input type="hidden" name="department" value="@d" />
+                <select name="uom" class="form-select form-select-sm" data-dept="@d">@if (d != "Sewing") { <option value="">—</option> }@foreach (var u in FactoriesController.UomOptions) { <option>@u</option> }</select></label>
+        }
+    </div>
+    <div class="modal-footer"><button class="btn btn-sm btn-primary">Save</button></div></form></div></div>
+
+<div class="modal fade" id="machModal" tabindex="-1"><div class="modal-dialog"><form method="post" action="/Factories/UploadAvailability" enctype="multipart/form-data" class="modal-content">
+    @Html.AntiForgeryToken()<input type="hidden" name="factoryId" id="machFactory" />
+    <div class="modal-header"><h6 class="modal-title">Machine Availability Upload · <span id="machName"></span></h6><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+    <div class="modal-body"><p class="small text-muted">Upload operators and working hours per line for a date range. Working days only; holidays are skipped; changes start from tomorrow. Excel (.xlsx) or CSV. Every row is checked first — if any row is wrong nothing is saved.</p>
+        <a class="btn btn-sm btn-outline-secondary mb-2" id="machTpl" href="#">Download template</a>
+        <input type="file" name="file" accept=".xlsx,.csv" class="form-control form-control-sm" required /></div>
+    <div class="modal-footer"><button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-sm btn-primary" data-confirm="Apply the file to the lines' calendars? Their strips re-flow.">Validate &amp; apply</button></div></form></div></div>
+
+@section Scripts {
+<script>
+(() => {
+    const $ = id => document.getElementById(id);
+    const M = id => bootstrap.Modal.getOrCreateInstance($(id));
+    // bulk allocate / remove
+    const ticked = () => [...document.querySelectorAll('input.row-check:checked')];
+    const syncBulk = () => { const n = ticked().length; if ($('bulkBtn')) { $('bulkBtn').disabled = !n; $('bulkBtn').textContent = 'Bulk Allocate' + (n ? ` (${n})` : ''); } };
+    document.addEventListener('change', e => { if (e.target.matches('.row-check, .check-all')) setTimeout(syncBulk); });
+    const syncMode = () => { const rem = $('mRem')?.checked; if (!$('bulkGo')) return; $('bulkGo').textContent = rem ? 'Remove' : 'Allocate'; $('bulkGo').className = 'btn ' + (rem ? 'btn-danger' : 'btn-primary');
+        $('bulkInfo').textContent = `${rem ? 'Remove' : 'Allocate'} product types for the ${ticked().length} selected factories: ${ticked().map(x => x.dataset.name).join(', ')}`; };
+    document.querySelectorAll('[name=mode]').forEach(r => r.onchange = syncMode);
+    $('bulkModal')?.addEventListener('show.bs.modal', syncMode);
+    $('ptAll')?.addEventListener('change', e => document.querySelectorAll('.pt-opt').forEach(c => c.checked = e.target.checked));
+    // product types of one factory, with an "in use" warning
+    document.querySelectorAll('[data-pt]').forEach(b => b.addEventListener('click', () => {
+        const ids = b.dataset.ids ? b.dataset.ids.split(',') : [], used = b.dataset.used ? b.dataset.used.split(',') : [];
+        $('ptFactory').value = b.dataset.pt; $('ptName').textContent = b.dataset.name; $('ptEffLink').href = `/Factories/Efficiency/${b.dataset.pt}`;
+        const boxes = [...$('ptModal').querySelectorAll('input[name=productTypeIds]')];
+        boxes.forEach(c => { c.checked = ids.includes(c.value); c.closest('label').querySelector('[data-in-use]').classList.toggle('d-none', !used.includes(c.value)); });
+        const warn = () => { const lost = boxes.filter(c => !c.checked && ids.includes(c.value) && used.includes(c.value)).map(c => c.dataset.ptName);
+            $('ptLost').textContent = lost.length ? `Orders of ${lost.join(', ')} are allocated to this factory. They stay allocated but new allocations will warn.` : ''; $('ptLost').classList.toggle('d-none', !lost.length); };
+        boxes.forEach(c => c.onchange = warn); warn(); M('ptModal').show();
+    }));
+    // details & lines
+    const openDetail = async id => {
+        $('detBody').innerHTML = '<div class="small text-muted">Loading…</div>'; M('detModal').show();
+        const r = await fetch('/Factories/Detail/' + id); $('detBody').innerHTML = r.ok ? await r.text() : '<div class="text-danger small">Could not load the factory.</div>';
+        $('detTitle').textContent = $('detBody').querySelector('[data-title]')?.dataset.title || 'Factory';
+        $('detBody').querySelectorAll('[data-bs-toggle="collapse"]').forEach(x => new bootstrap.Collapse(document.querySelector(x.dataset.bsTarget), { toggle: false }));
+    };
+    document.querySelectorAll('[data-detail]').forEach(b => b.addEventListener('click', () => openDetail(b.dataset.detail)));
+    $('detBody').addEventListener('click', e => {   // line editor inside the dialog
+        const ed = e.target.closest('[data-line-edit]'); if (!ed) return;
+        const f = $('detBody').querySelector('#lineForm'), d = JSON.parse(ed.dataset.lineEdit);
+        ['id', 'name', 'code', 'floor', 'section', 'operators', 'hours'].forEach(k => f.elements[k].value = d[k] ?? '');
+        $('detBody').querySelector('#lineFormTitle').textContent = d.id ? `Edit ${d.name}` : 'Add line';
+        f.classList.remove('d-none'); f.elements.name.focus();
+    });
+    @if (Model.Open != null) { <text>openDetail('@Model.Open');</text> }
+    document.querySelectorAll('[data-uom]').forEach(b => b.onclick = () => {
+        $('uomFactory').value = b.dataset.uom; $('uomName').textContent = b.dataset.name;
+        const map = JSON.parse(b.dataset.map || '{}'); document.querySelectorAll('#uomModal select').forEach(s => s.value = map[s.dataset.dept] ?? (s.dataset.dept === 'Sewing' ? 'Pieces' : '')); M('uomModal').show();
+    });
+    document.querySelectorAll('[data-machines]').forEach(b => b.onclick = () => { $('machFactory').value = b.dataset.machines; $('machName').textContent = b.dataset.name; $('machTpl').href = `/Factories/MachinesTemplate?factoryId=${b.dataset.machines}`; M('machModal').show(); });
+})();
+</script>
+}

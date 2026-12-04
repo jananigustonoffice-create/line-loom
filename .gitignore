@@ -1,0 +1,18 @@
+bin/
+obj/
+.vs/
+*.user
+**/Properties/PublishProfiles/
+publish/
+
+# secrets: never commit
+appsettings.Local.json
+appsettings.Production.json
+.env
+
+# business data and backups
+*.xlsx
+*.xls
+*.csv
+*.bak
+LineLoom_master_backup*.json

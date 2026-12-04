@@ -1,0 +1,63 @@
+@using LineLoom.Domain
+@model LineLoom.Controllers.TemplateViewVm
+@{
+    var t = Model.Template; var done = t.Status == TemplateStatus.Complete;
+    ViewData["Title"] = "TnA Template Details";
+}
+<div class="d-flex justify-content-between align-items-center mb-2">
+    <a href="/Tna/Templates" class="small">← Templates</a>
+</div>
+<div class="card-lite">
+    <h5 class="mb-2">@t.Name</h5>
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <span class="pill pill-@(done ? "ok" : "warn")">@(done ? "Complete" : "Incomplete")</span>
+            <span class="text-muted">Duration: @(Model.Duration?.ToString() ?? "--") Days</span>
+            <span class="text-muted small">· @(t.Factory?.Name ?? "Any factory") · @(t.Buyer?.Name ?? "Any buyer") · assigned to @Model.AssignedOrders order(s)</span>
+        </div>
+        <div class="d-flex gap-2 flex-wrap">
+            <a class="btn btn-sm btn-outline-secondary" href="/Tna/TemplateEdit/@t.Id">Edit</a>
+            <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#copyModal">Copy</button>
+            @if (Model.Steps.Count > 0) { <a class="btn btn-sm btn-primary" href="/Tna/TemplateDownload/@t.Id">Download</a> } else { <button class="btn btn-sm btn-primary" disabled>Download</button> }
+            <button type="button" class="btn btn-sm btn-outline-danger" data-bs-toggle="modal" data-bs-target="#delModal">Delete</button>
+            @if (done) { <a class="btn btn-sm btn-primary" href="/Tna/Assign/@t.Id">Assign TnA</a> } else { <button class="btn btn-sm btn-primary" disabled title="Complete the template before assigning it">Assign TnA</button> }
+        </div>
+    </div>
+</div>
+<div class="card-lite">
+    @if (Model.CriticalPath.Count > 0)
+    {
+        <div class="d-flex flex-wrap gap-1 mb-2 align-items-center"><span class="pill pill-bad">Critical Path:</span>@foreach (var id in Model.CriticalPath) { <span class="pill pill-grey">@Model.Name(id)</span> }</div>
+    }
+    <div class="table-wrap" style="max-height:none"><table class="table table-sm align-middle mb-0">
+        <thead><tr><th>Reorder after</th><th>Steps</th><th>Stage</th><th>Critical</th><th>Responsible Team</th><th>Pre-requisite</th><th>Duration</th><th>People in charge</th></tr></thead><tbody>
+        @foreach (var s in Model.Steps)
+        {
+            var pre = Model.PrereqNames(s);
+            <tr class="@(Model.CriticalPath.Contains(s.Id) ? "mg-crit-row" : "")">
+                <td>@s.Seq</td><td>@s.LibraryStep?.Name</td><td>@(s.LibraryStep is { } l ? TnaRules.StageLabel(l.Stage) : "")</td>
+                <td>@(s.Critical ? "yes" : "no")</td><td>@(s.Team?.Name ?? "--")</td>
+                <td title="@string.Join(", ", pre)">@(pre.Count == 0 ? "--" : pre[0])@if (pre.Count > 1) { <span class="pill pill-info ms-1">+@(pre.Count - 1)</span> }</td>
+                <td>@(s.DurationDays > 0 ? s.DurationDays + " days" : "--")</td>
+                <td>@if (s.People.Count == 0) { <text>--</text> } else { foreach (var p in s.People) { <div>@LineLoom.Controllers.TemplateViewVm.PersonLabel(p.User)</div> } }</td>
+            </tr>
+        }
+        @if (Model.Steps.Count == 0) { <tr><td colspan="8" class="empty">This template has no steps yet. Use Edit to add them.</td></tr> }
+        </tbody></table></div>
+</div>
+<div class="modal fade" id="copyModal" tabindex="-1" aria-labelledby="copyTitle" aria-hidden="true">
+    <div class="modal-dialog" style="max-width:460px"><form class="modal-content" method="post" action="/Tna/TemplateCopy">
+        @Html.AntiForgeryToken()<input type="hidden" name="id" value="@t.Id" />
+        <div class="modal-header"><h6 class="modal-title" id="copyTitle">Copy template</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+        <div class="modal-body"><label class="form-label" for="copyName">New template name</label><input id="copyName" name="name" class="form-control" value="Copy of: @t.Name" required /></div>
+        <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary">Copy</button></div>
+    </form></div>
+</div>
+<div class="modal fade" id="delModal" tabindex="-1" aria-labelledby="delTitle" aria-hidden="true">
+    <div class="modal-dialog" style="max-width:460px"><form class="modal-content" method="post" action="/Tna/TemplateDelete">
+        @Html.AntiForgeryToken()<input type="hidden" name="id" value="@t.Id" />
+        <div class="modal-header"><h6 class="modal-title" id="delTitle">Delete template?</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+        <div class="modal-body">"@t.Name" will be deleted. Templates assigned to orders cannot be deleted.</div>
+        <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-danger">Delete</button></div>
+    </form></div>
+</div>

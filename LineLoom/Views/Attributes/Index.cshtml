@@ -1,0 +1,97 @@
+@model LineLoom.Controllers.AttributesVm
+@using LineLoom.Controllers
+@{
+    ViewData["Title"] = "Order Attributes"; var canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "masters.edit"); var e = Model.Editing;
+    var label = AttributesController.Types.First(t => t.Key == Model.Type).Label;
+    var back = $"/Attributes?type={Model.Type}";
+}
+<ul class="nav nav-tabs mb-3">
+    @foreach (var (k, l) in AttributesController.Types) { <li class="nav-item"><a class="nav-link @(k == Model.Type ? "active" : "")" href="/Attributes?type=@k">@l <span class="pill pill-grey">@Model.Counts.GetValueOrDefault(k)</span></a></li> }
+</ul>
+<div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-2">
+    <form method="get" class="d-flex gap-2"><input type="hidden" name="type" value="@Model.Type" />
+        <input name="q" class="form-control form-control-sm" placeholder="Search @label.ToLower()" aria-label="Search attributes" value="@Model.Q" style="width:240px" />
+        <button class="btn btn-sm btn-outline-primary">Search</button>
+        @if (!string.IsNullOrEmpty(Model.Q)) { <a class="btn btn-sm btn-link" href="@back">Clear</a> }
+    </form>
+    <div class="d-flex gap-2">
+        <a class="btn btn-sm btn-outline-secondary @(Model.Page.Total == 0 ? "disabled" : "")" href="/Attributes/Export?type=@Model.Type&q=@Uri.EscapeDataString(Model.Q ?? "")">Export</a>
+        @if (canEdit)
+        {
+            <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#bulkModal">Bulk add</button>
+            <a class="btn btn-sm btn-primary" href="/Attributes?type=@Model.Type&add=true">+ Add</a>
+        }
+    </div>
+</div>
+<div class="table-wrap">
+    <table class="table table-hover table-sm mb-0 align-middle no-stack">
+        <thead><tr><th>Name</th><th>Code</th><th>Description</th><th>Used by</th><th></th></tr></thead>
+        <tbody>
+        @foreach (var a in Model.Page.Items)
+        {
+            var u = Model.Usage.GetValueOrDefault(a.Id);
+            <tr><td><b>@a.Name</b></td><td>@a.Code</td><td>@(a.Description ?? "--")</td>
+                <td class="small">
+                    @if (u.Orders > 0) { <a href="/Orders?@(Model.Type == "BUYER" ? $"Buyer={a.Id}" : Model.Type == "PRODUCT_TYPE" ? $"ProductType={a.Id}" : $"Season={Uri.EscapeDataString(a.Name)}")">@u.Orders orders</a> } else { <text>0 orders</text> }
+                    @if (u.Factories > 0) { <text> · </text><a href="/Factories">@u.Factories factories</a> }
+                    @if (u.Templates > 0) { <text> · </text><a href="/Tna/Templates">@u.Templates templates</a> }
+                </td>
+                <td class="text-end text-nowrap">
+                @if (canEdit)
+                {
+                    <a class="btn btn-sm btn-outline-secondary" href="/Attributes?type=@Model.Type&edit=@a.Id">Edit</a>
+                    <form method="post" action="/Attributes/Delete" class="d-inline" data-confirm="@(u.Orders > 0 ? $"'{a.Name}' is used by {u.Orders} orders and cannot be deleted. Change those orders first." : $"Delete {label.ToLower()} '{a.Name}'?{(u.Factories > 0 ? $" It will also be removed from {u.Factories} factories." : "")}")">
+                        @Html.AntiForgeryToken()<input type="hidden" name="id" value="@a.Id" /><button class="btn btn-sm btn-outline-danger" @(u.Orders > 0 ? "disabled title=\"Used by orders\"" : "")>Delete</button></form>
+                }</td></tr>
+        }
+        @if (Model.Page.Total == 0) { <tr><td colspan="5" class="empty">@(string.IsNullOrEmpty(Model.Q) ? "No attributes yet." : "Nothing matches.")</td></tr> }
+        </tbody>
+    </table>
+</div>
+<partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />
+
+@if (canEdit && e != null)
+{
+    var isNew = e.Id == Guid.Empty || string.IsNullOrEmpty(e.Code);
+    <div class="modal fade" id="attrModal" tabindex="-1"><div class="modal-dialog" style="max-width:460px"><form method="post" action="/Attributes/Save" class="modal-content">
+        @Html.AntiForgeryToken()<input type="hidden" name="type" value="@Model.Type" /><input type="hidden" name="id" value="@(isNew ? "" : e.Id.ToString())" />
+        <div class="modal-header"><h6 class="modal-title">@(isNew ? "Add" : "Edit") @label.ToLower()</h6><a class="btn-close" href="@back" aria-label="Close"></a></div>
+        <div class="modal-body">
+            <label class="form-label small">Name *</label><input name="name" class="form-control mb-2" value="@e.Name" required maxlength="200" autofocus />
+            <label class="form-label small">Code * (unique per type)</label><input name="code" class="form-control mb-2 text-uppercase" value="@e.Code" required maxlength="50" />
+            <label class="form-label small">Description</label><input name="description" class="form-control" value="@e.Description" />
+            @if (Model.Type == "BUYER") { <div class="small text-muted mt-2">The first 2 letters of the code start the order id (e.g. NO:5278:…).</div> }
+        </div>
+        <div class="modal-footer"><a class="btn btn-outline-secondary" href="@back">Cancel</a><button class="btn btn-primary">Save</button></div>
+    </form></div></div>
+}
+@if (canEdit)
+{
+    <div class="modal fade" id="bulkModal" tabindex="-1"><div class="modal-dialog" style="max-width:600px"><form method="post" action="/Attributes/BulkAdd" class="modal-content">
+        @Html.AntiForgeryToken()<input type="hidden" name="type" value="@Model.Type" />
+        <div class="modal-header"><h6 class="modal-title">Bulk add @(label.ToLower())s</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+        <div class="modal-body">
+            <div class="small text-muted mb-2">One per line: Code, Name, Description (comma or tab separated). You can paste from Excel.</div>
+            <textarea name="text" id="bulkText" class="form-control font-monospace" style="min-height:160px" placeholder="FRT, FR Trousers, Flame-retardant trousers&#10;POLO, Polo shirts"></textarea>
+            <div class="small mt-2" id="bulkInfo"></div>
+        </div>
+        <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="bulkGo" disabled>Add</button></div>
+    </form></div></div>
+}
+@section Scripts {
+<script>
+(() => {
+    const m = document.getElementById('attrModal'); if (m) new bootstrap.Modal(m, { backdrop: 'static' }).show();
+    const t = document.getElementById('bulkText'); if (!t) return;
+    const existing = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.Page.Items.Select(a => a.Code)));
+    t.addEventListener('input', () => {
+        const rows = t.value.split(/\r?\n/).map(l => l.split(/[,\t]/).map(x => x.trim())).filter(r => r[0]);
+        const codes = rows.map(r => r[0].toUpperCase()), dup = [...new Set(codes.filter((c, i) => existing.includes(c) || codes.indexOf(c) !== i))];
+        const info = document.getElementById('bulkInfo'), go = document.getElementById('bulkGo');
+        info.className = 'small mt-2 ' + (dup.length ? 'text-danger' : '');
+        info.textContent = dup.length ? `Duplicate codes: ${dup.join(', ')}` : rows.length ? `${rows.length} row(s) ready` : '';
+        go.disabled = !rows.length || dup.length > 0; go.textContent = `Add ${rows.length || ''}`.trim();
+    });
+})();
+</script>
+}

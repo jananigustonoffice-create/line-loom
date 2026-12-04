@@ -1,0 +1,89 @@
+@model List<LineLoom.Domain.LearningCurve>
+@{
+    ViewData["Title"] = "Learning Curve"; var canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "masters.edit");
+    var usage = (Dictionary<Guid, (int Opls, int Strips)>)ViewBag.Usage;
+    var n = Math.Max(5, Model.Select(c => c.Days.Count).DefaultIfEmpty(0).Max());
+    string Spark(List<decimal> v)
+    {
+        if (v.Count == 0) v = new() { 0 };
+        var mx = Math.Max(100m, v.Max());
+        string N(decimal x) => x.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        var pts = string.Join(" ", v.Select((x, k) => $"{N(v.Count == 1 ? 0 : k * 120m / (v.Count - 1))},{N(30 - x / mx * 30)}"));
+        var y100 = N(30 - 100m / mx * 30);
+        return $"<svg width='120' height='32' viewBox='0 -1 120 32' aria-hidden='true'><line x1='0' x2='120' y1='{y100}' y2='{y100}' stroke='#e4e4e7' stroke-dasharray='3 3'/><polyline points='{pts}' fill='none' stroke='var(--brand)' stroke-width='2'/></svg>";
+    }
+}
+<div class="d-flex flex-wrap gap-2 justify-content-end mb-2">
+    @if (canEdit)
+    {
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="addCol">Add Column</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="remCol">Remove Column</button>
+    }
+    <a class="btn btn-sm btn-outline-secondary" href="/LearningCurves/Export">Export</a>
+    @if (canEdit) { <form method="post" action="/LearningCurves/AddRow">@Html.AntiForgeryToken()<button class="btn btn-sm btn-primary">+ Add Row</button></form> }
+</div>
+<div class="table-wrap">
+    <table class="table table-sm align-middle mb-0 no-stack" id="lcTable">
+        <thead><tr><th>Names</th><th>Shape</th>@for (var i = 0; i < n; i++) { <th class="lc-day" data-day="@i">Day@(i + 1)</th> }<th>Used by</th><th></th></tr></thead>
+        <tbody>
+        @foreach (var c in Model)
+        {
+            var days = c.Days.OrderBy(d => d.DayNo).Select(d => d.EfficiencyPct).ToList();
+            var dips = days.Where((v, k) => k > 0 && v < days[k - 1]).Any();
+            var u = usage.GetValueOrDefault(c.Id);
+            <tr>
+                <td><form method="post" action="/LearningCurves/Save" id="lc-@c.Id" data-lc>@Html.AntiForgeryToken()<input type="hidden" name="id" value="@c.Id" /></form>
+                    <input form="lc-@c.Id" name="name" class="form-control form-control-sm" aria-label="Curve name" style="width:180px" value="@c.Name" required maxlength="200" @(canEdit ? "" : "readonly") />
+                    @if (dips) { <div class="small text-warning-emphasis">⚠ efficiency drops on a later day</div> }</td>
+                <td>@Html.Raw(Spark(days))</td>
+                @for (var i = 0; i < n; i++)
+                {
+                    <td class="lc-day" data-day="@i"><input form="lc-@c.Id" name="efficiencies" type="number" min="1" max="150" step="0.1" class="form-control form-control-sm" style="width:64px" aria-label="@c.Name day @(i + 1)" placeholder="--"
+                        value="@(i < days.Count ? days[i].ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "")" @(canEdit ? "" : "readonly") /></td>
+                }
+                <td class="small">@if (u.Opls + u.Strips > 0) { <a href="/Board">@u.Opls OPLs · @u.Strips strips</a> } else { <text>--</text> }</td>
+                <td class="text-end text-nowrap">@if (canEdit)
+                    {
+                        <button form="lc-@c.Id" class="btn btn-sm btn-primary d-none" data-save="@c.Id">Save</button>
+                        <form method="post" action="/LearningCurves/Copy" class="d-inline">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@c.Id" /><button class="btn btn-sm btn-outline-secondary">Copy</button></form>
+                        <form method="post" action="/LearningCurves/Delete" class="d-inline" data-confirm="@(u.Opls + u.Strips > 0 ? $"Used by {u.Opls} OPLs and {u.Strips} strips — remove it from them on the Line Level Board first." : "This learning curve will be deleted.")">
+                            @Html.AntiForgeryToken()<input type="hidden" name="id" value="@c.Id" /><button class="btn btn-sm btn-outline-danger" @(u.Opls + u.Strips > 0 ? "disabled title=\"Applied to OPLs or strips\"" : "")>Delete Row</button></form>
+                    }</td>
+            </tr>
+        }
+        @if (Model.Count == 0) { <tr><td colspan="@(n + 4)" class="empty">No learning curves. Add a row to create one.</td></tr> }
+        </tbody>
+    </table>
+</div>
+<div class="small text-muted mt-2">Each value is the efficiency % reached on that day of a strip (1–150). After the last day the curve stays at its final value. Apply a curve to a strip from the <a href="/Board">Line Level Board</a> (strip menu › Apply learning curve). How it combines with line efficiency is set per factory in <a href="/Config">Config Setup</a>.</div>
+@section Scripts {
+<script>
+(() => {
+    // Save appears on a row once it changes
+    document.querySelectorAll('form[data-lc]').forEach(f => {
+        const inputs = [...document.querySelectorAll(`[form="${f.id}"]`)].filter(x => x.tagName === 'INPUT');
+        const orig = inputs.map(x => x.value);
+        const sync = () => document.querySelector(`[data-save="${f.id.slice(3)}"]`)?.classList.toggle('d-none', inputs.every((x, k) => x.value === orig[k]));
+        inputs.forEach(x => x.addEventListener('input', sync));
+    });
+    // Add / Remove Column: one more (or fewer) Day column; a column can go only when it is empty in every curve
+    let shown = document.querySelectorAll('th.lc-day').length;
+    const visible = () => document.querySelectorAll('th.lc-day:not(.d-none)').length;
+    document.getElementById('addCol')?.addEventListener('click', () => {
+        const k = visible(); if (k < shown) { document.querySelectorAll(`.lc-day[data-day="${k}"]`).forEach(x => x.classList.remove('d-none')); return; }
+        const th = document.querySelector('th.lc-day:last-of-type').cloneNode(true); th.dataset.day = shown; th.textContent = `Day${shown + 1}`;
+        document.querySelector('th.lc-day[data-day="' + (shown - 1) + '"]').after(th);
+        document.querySelectorAll('#lcTable tbody tr').forEach(tr => { const last = tr.querySelector(`td.lc-day[data-day="${shown - 1}"]`); if (!last) return;
+            const td = last.cloneNode(true); td.dataset.day = shown; const i = td.querySelector('input'); i.value = ''; i.setAttribute('aria-label', i.getAttribute('aria-label').replace(/day \d+$/, `day ${shown + 1}`)); last.after(td);
+            i.addEventListener('input', () => document.querySelector(`[data-save="${i.getAttribute('form').slice(3)}"]`)?.classList.remove('d-none')); });
+        shown++;
+    });
+    document.getElementById('remCol')?.addEventListener('click', () => {
+        const k = visible() - 1; if (k < 1) return;
+        const cells = [...document.querySelectorAll(`td.lc-day[data-day="${k}"] input`)];
+        if (cells.some(i => i.value)) { alert('Clear the last day in every curve first'); return; }
+        document.querySelectorAll(`.lc-day[data-day="${k}"]`).forEach(x => x.classList.add('d-none'));
+    });
+})();
+</script>
+}

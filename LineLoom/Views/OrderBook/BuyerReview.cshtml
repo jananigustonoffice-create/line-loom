@@ -1,0 +1,179 @@
+@model LineLoom.Controllers.OrderBookBuyerVm
+@using LineLoom.Domain
+@using LineLoom.Services
+@{
+    ViewData["Title"] = "Match buyer file — " + OrderBookRules.Title(Model.Region);
+    var b = "/OrderBook/" + OrderBookRules.Slug(Model.Region);
+    var f = Model.File!;
+    string Tab(string key) => $"{b}/Buyer/Review?token={Model.Token}&fileName={Uri.EscapeDataString(f.FileName)}&show={key}";
+    string Short(long n) => n >= 1_000_000 ? (n / 1_000_000.0).ToString("0.##") + "M" : n >= 10_000 ? (n / 1000.0).ToString("0.#") + "K" : n.ToString("N0");
+    var cards = new[]
+    {
+        (Key: "new", State: BuyerState.New, Label: "New orders", Hint: "not in the order book yet", Css: "bn-new"),
+        (Key: "changed", State: BuyerState.Changed, Label: "Changed", Hint: "qty / date / model differs", Css: "bn-chg"),
+        (Key: "matched", State: BuyerState.Matched, Label: "Already in book", Hint: "identical, nothing to do", Css: "bn-ok"),
+        (Key: "cancelled", State: BuyerState.Cancelled, Label: "Cancelled here", Hint: "cancelled in the book, still in buyer file", Css: "bn-can"),
+    };
+    var isNew = Model.Show == "new"; var isChg = Model.Show == "changed";
+    var selectable = isNew || isChg;
+    var slBook = Model.Region == OrderBookRegion.SL;
+    var place = OrderBookBuyerService.PlaceCode(Model.Region);
+    var mine = OrderBookBuyerService.ForBook(Model.Region, f);
+    var others = f.Orders.Where(o => o.Place?.Trim() != place).GroupBy(o => string.IsNullOrWhiteSpace(o.Place) ? "(blank)" : o.Place.Trim()).OrderBy(g => g.Key).ToList();
+}
+<partial name="_BookNav" model="@((Model.Region, "buyer"))" />
+
+<style>
+.bn-cards { display:grid; grid-template-columns:repeat(4,1fr); gap:.6rem; margin-bottom:.8rem }
+.bn-card { display:block; text-decoration:none; color:var(--ink); border-radius:12px; padding:.55rem .8rem; background:var(--surface); box-shadow:inset 0 0 0 1px var(--line), var(--shadow-1); height:62px; transition:transform .15s, box-shadow .15s }
+.bn-card:hover { transform:translateY(-1px); color:var(--ink) }
+.bn-card .l { font-size:.72rem; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:.04em }
+.bn-card .n { font-size:1.4rem; font-weight:800; line-height:1.15 } .bn-card .n small { font-size:.72rem; font-weight:600; color:var(--muted) }
+.bn-new { --d:#10b981 } .bn-chg { --d:#f59e0b } .bn-ok { --d:#3b82f6 } .bn-can { --d:#64748b }
+.bn-card { background:color-mix(in srgb, var(--d) 8%, var(--surface)) }
+.bn-card.on { box-shadow:inset 0 0 0 2px var(--d), 0 6px 16px color-mix(in srgb, var(--d) 25%, transparent) }
+.bn-card .l { color:color-mix(in srgb, var(--d) 70%, var(--ink)) }
+.bn-bar { position:sticky; bottom:0; z-index:5; background:var(--surface); border-top:1px solid var(--line); box-shadow:0 -6px 18px rgba(15,23,42,.08); padding:.7rem 5.5rem .7rem 1rem; border-radius:12px 12px 0 0 }
+.bn-chg-cell del { color:#b91c1c } .bn-chg-cell ins { color:#047857; text-decoration:none; font-weight:600 }
+.bn-warn { color:#b45309; font-size:.78rem }
+.bn-tag { display:inline-block; font-size:.68rem; font-weight:700; padding:.05rem .45rem; border-radius:99px; background:color-mix(in srgb, var(--d) 16%, transparent); color:var(--d) }
+@@media (max-width: 900px) { .bn-cards { grid-template-columns:repeat(2,1fr) } }
+</style>
+
+<div class="small text-muted mb-2">Matched on <b>MIE PO</b> = the buyer's <b>PO #</b> · <b>@f.FileName</b> · production place <b>@place</b>: <b>@mine.Count.ToString("N0")</b> orders, @mine.Sum(o => (long)o.Qty).ToString("N0") pcs@(f.HeaderQty > 0 ? $" (whole file {f.HeaderQty:N0})" : "")</div>
+@if (others.Count > 0) { <div class="small text-muted mb-2">Not taken: @string.Join(" · ", others.Select(g => $"place {g.Key}: {g.Count():N0} orders, {g.Sum(o => (long)o.Qty):N0} pcs"))</div> }
+@foreach (var n in f.Notes.Take(3)) { <div class="small text-warning">@n</div> }
+
+<div class="bn-cards" role="group" aria-label="Match result">
+    @foreach (var c in cards)
+    {
+        var cnt = Model.Counts.TryGetValue(c.State, out var v) ? v : (0, 0);
+        <a class="bn-card @c.Css @(Model.Show == c.Key ? "on" : "")" href="@Tab(c.Key)">
+            <div class="l">@c.Label</div>
+            <div class="n">@cnt.Item1.ToString("N0") <small>orders · @Short(cnt.Item2) pcs</small></div>
+        </a>
+    }
+</div>
+
+<form method="get" action="@b/Buyer/Review" class="d-flex gap-2 align-items-center mb-2">
+    <input type="hidden" name="token" value="@Model.Token" /><input type="hidden" name="fileName" value="@f.FileName" /><input type="hidden" name="show" value="@Model.Show" />
+    <input name="q" value="@Model.Q" class="form-control form-control-sm" style="max-width:300px" placeholder="Search PO, model, quality, colour…" />
+    <button class="btn btn-sm btn-outline-secondary">Search</button>
+    @if (!string.IsNullOrEmpty(Model.Q)) { <a class="btn btn-sm btn-link" href="@Tab(Model.Show)">Clear</a> }
+    <span class="flex-grow-1"></span>
+    <span class="small text-muted">@Model.Total.ToString("N0") shown@(Model.WithWarnings > 0 ? $" · {Model.WithWarnings:N0} orders with a warning" : "")</span>
+</form>
+
+<div class="card-lite p-0 mb-3">
+<div class="table-wrap" style="max-height:62vh">
+<table class="table table-sm align-middle mb-0 ob-table">
+    <thead>
+        <tr>
+            @if (selectable) { <th style="width:34px"><input type="checkbox" class="form-check-input" id="bnAll" aria-label="Tick all @Model.Total orders" checked /></th> }
+            <th>MIE PO</th>@if (isNew) { <th style="min-width:150px">D365 PO <span class="text-danger">*</span></th> }<th>REQ DATE (ETD)</th><th>MODEL</th><th>QUALITY</th><th>COLOUR</th><th class="text-end">QTY</th><th>SIZES</th>
+            @if (slBook) { <th>PROD. PLACE</th> }
+            @if (isNew) { <th class="text-end">SMV</th> }
+            @if (!isNew) { <th>@(isChg ? "WHAT CHANGES" : "ORDER BOOK")</th> }
+            <th>NOTES</th>
+        </tr>
+    </thead>
+    <tbody>
+    @foreach (var r in Model.Rows)
+    {
+        var o = r.Order;
+        <tr>
+            @if (selectable) { <td><input type="checkbox" class="form-check-input bn-pick" value="@o.Po" checked aria-label="Approve PO @o.Po" /></td> }
+            <td class="fw-semibold">@o.Po</td>
+            @if (isNew) { <td><input class="form-control form-control-sm bn-d365" data-po="@o.Po" maxlength="40" placeholder="type D365 PO" aria-label="D365 PO for @o.Po" /></td> }
+            <td>@(o.Etd?.ToString("dd-MMM-yy") ?? "—")</td>
+            <td>@o.Model</td><td>@o.Quality</td><td>@o.Colour</td>
+            <td class="text-end">@o.Qty.ToString("N0")</td>
+            <td class="small text-muted" title="@string.Join(", ", o.Sizes.Select(s => s.Size + " " + s.Qty))">@(o.Sizes.Count == 0 ? "—" : string.Join(" ", o.Sizes.Take(6).Select(s => $"{s.Size}:{s.Qty}")) + (o.Sizes.Count > 6 ? " …" : ""))</td>
+            @if (slBook) { <td class="small">@o.Place</td> }
+            @if (isNew) { <td class="text-end small">@(r.Smv > 0 ? r.Smv?.ToString("0.##") : "—")</td> }
+            @if (isChg)
+            {
+                <td class="small bn-chg-cell">@foreach (var c in r.Changes) { <div><b>@c.Field</b> <del>@c.Old</del> → <ins>@c.New</ins></div> }</td>
+            }
+            else if (!isNew) { <td><span class="bn-tag" style="--d:@(r.State == BuyerState.Cancelled ? "#64748b" : "#3b82f6")">@r.BookStatus</span></td> }
+            <td>@foreach (var w in r.Warnings) { <div class="bn-warn">⚠ @w</div> }@if (!string.IsNullOrEmpty(o.Comment)) { <div class="small text-muted">@o.Comment</div> }</td>
+        </tr>
+    }
+    @if (Model.Rows.Count == 0)
+    {
+        <tr><td colspan="12" class="text-center text-muted py-4">@(Model.Show == "new" ? "No new orders — every order in this file is already in the order book." : "Nothing in this group.")</td></tr>
+    }
+    </tbody>
+</table>
+</div>
+@if (Model.Total > Model.PageSize)
+{
+    var pages = (Model.Total + Model.PageSize - 1) / Model.PageSize;
+    <div class="d-flex gap-2 align-items-center p-2 small">
+        @if (Model.Page > 1) { <a class="btn btn-sm btn-outline-secondary" href="@Tab(Model.Show)&q=@Uri.EscapeDataString(Model.Q ?? "")&page=@(Model.Page - 1)">‹ Previous</a> }
+        <span>Page @Model.Page of @pages</span>
+        @if (Model.Page < pages) { <a class="btn btn-sm btn-outline-secondary" href="@Tab(Model.Show)&q=@Uri.EscapeDataString(Model.Q ?? "")&page=@(Model.Page + 1)">Next ›</a> }
+    </div>
+}
+</div>
+
+<form method="post" action="@b/Buyer/Approve" id="bnForm" class="bn-bar d-flex flex-wrap gap-3 align-items-center">
+    @Html.AntiForgeryToken()
+    <input type="hidden" name="token" value="@Model.Token" /><input type="hidden" name="fileName" value="@f.FileName" /><input type="hidden" name="addNew" value="true" />
+    <div>
+        <div class="fw-semibold"><span id="bnNewSel">@Model.Count(BuyerState.New)</span> of @Model.Count(BuyerState.New).ToString("N0") new orders will be added to the @OrderBookRules.Title(Model.Region)</div>
+        <div class="small text-muted">Type the <b>D365 PO</b> for every new order (required) and untick any order you do not want. Production, shipping and cancel data already in the book are never touched.</div>
+    </div>
+    <span class="flex-grow-1"></span>
+    @if (Model.Count(BuyerState.Changed) > 0)
+    {
+        <label class="form-check small mb-0"><input type="checkbox" class="form-check-input" name="updateChanged" value="true" id="bnUpd" /> Also apply the <b><span id="bnChgSel">@Model.Count(BuyerState.Changed)</span></b> changed orders</label>
+    }
+    <a class="btn btn-outline-secondary" href="@b/Buyer">Start again</a>
+    <button class="btn btn-success" id="bnGo" data-confirm-off>✓ Approve &amp; add to order book</button>
+</form>
+
+@section Scripts {
+<script>
+(() => {
+    const key = 'bn-ex-@Model.Token';
+    const st = JSON.parse(sessionStorage.getItem(key) || '{"new":[],"changed":[]}');
+    const ex = { new: new Set(st.new), changed: new Set(st.changed) };
+    const show = '@Model.Show', totals = { new: @Model.Count(BuyerState.New), changed: @Model.Count(BuyerState.Changed) };
+    const allNewPos = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.NewPos));
+    const allPos = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.AllPos));
+    const d = JSON.parse(sessionStorage.getItem(key + '-d') || '{}');
+    const saveD = () => sessionStorage.setItem(key + '-d', JSON.stringify(d));
+    document.querySelectorAll('.bn-d365').forEach(i => { i.value = d[i.dataset.po] || ''; i.addEventListener('input', () => { d[i.dataset.po] = i.value; saveD(); }); });
+    const save = () => { sessionStorage.setItem(key, JSON.stringify({ new: [...ex.new], changed: [...ex.changed] })); };
+    const paint = () => {
+        document.getElementById('bnNewSel').textContent = (totals.new - ex.new.size).toLocaleString();
+        const c = document.getElementById('bnChgSel'); if (c) c.textContent = (totals.changed - ex.changed.size).toLocaleString();
+        const all = document.getElementById('bnAll'); if (all) { const n = ex[show]?.size ?? 0; all.checked = n === 0; all.indeterminate = n > 0 && n < totals[show]; }
+    };
+    if (ex[show]) document.querySelectorAll('.bn-pick').forEach(c => { c.checked = !ex[show].has(c.value); });
+    document.querySelectorAll('.bn-pick').forEach(c => c.addEventListener('change', () => { c.checked ? ex[show].delete(c.value) : ex[show].add(c.value); save(); paint(); }));
+    document.getElementById('bnAll')?.addEventListener('change', e => {
+        const on = e.target.checked;
+        allPos.forEach(p => on ? ex[show].delete(p) : ex[show].add(p));
+        document.querySelectorAll('.bn-pick').forEach(c => c.checked = on);
+        save(); paint();
+    });
+    paint();
+    document.getElementById('bnForm').addEventListener('submit', e => {
+        const form = e.target, upd = document.getElementById('bnUpd')?.checked;
+        const addN = totals.new - ex.new.size, updN = upd ? totals.changed - ex.changed.size : 0;
+        if (addN + updN === 0) { e.preventDefault(); alert('Nothing is ticked to add.'); return; }
+        const noD = allNewPos.filter(p => !ex.new.has(p) && !(d[p] || '').trim());
+        if (noD.length) { e.preventDefault(); alert('D365 PO is required for every new order. Missing for ' + noD.length.toLocaleString() + ' order(s), e.g. PO ' + noD.slice(0, 5).join(', ') + '. Open the New orders tab and type them.'); return; }
+        if (!confirm('Add ' + addN.toLocaleString() + ' new order(s)' + (upd ? ' and update ' + updN.toLocaleString() + ' changed order(s)' : '') + '?')) { e.preventDefault(); return; }
+        allNewPos.filter(p => !ex.new.has(p)).forEach(p => form.insertAdjacentHTML('beforeend', '<input type="hidden" name="d365" value="' + (p + '|' + d[p].trim()).replace(/"/g, '') + '">'));
+        ex.new.forEach(p => form.insertAdjacentHTML('beforeend', '<input type="hidden" name="newEx" value="' + p.replace(/"/g, '') + '">'));
+        if (upd) ex.changed.forEach(p => form.insertAdjacentHTML('beforeend', '<input type="hidden" name="updEx" value="' + p.replace(/"/g, '') + '">'));
+        if (!upd) form.insertAdjacentHTML('beforeend', '<input type="hidden" name="updateChanged" value="false">');
+        sessionStorage.removeItem(key);
+        const g = document.getElementById('bnGo'); setTimeout(() => { g.disabled = true; g.textContent = 'Adding…'; }, 0);
+    });
+})();
+</script>
+}

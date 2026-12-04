@@ -1,0 +1,131 @@
+@* Extra insights on the Summary tab: same year and segment as the rest of the page. *@
+@model LineLoom.Controllers.OrderBookSummaryVm
+@using LineLoom.Domain
+@using System.Globalization
+@{
+    var inv = CultureInfo.InvariantCulture;
+    var b = "/OrderBook/" + OrderBookRules.Slug(Model.Region);
+    var today = LineLoom.Services.Clock.Today;
+    var rows = Model.Rows;
+    static string K(decimal v) => Math.Abs(v) >= 1_000_000 ? (v / 1_000_000).ToString("0.##", CultureInfo.InvariantCulture) + "M" : Math.Abs(v) >= 10_000 ? (v / 1000).ToString("0.#", CultureInfo.InvariantCulture) + "K" : v.ToString("N0");
+    static int P(decimal a, decimal d) => d <= 0 ? 0 : (int)Math.Round(100 * a / d);
+    string W(decimal v, decimal max) => (max <= 0 ? 0 : 100 * v / max).ToString("0.#", inv);
+
+    var qty = rows.Sum(e => e.Qty);
+    var prevQty = Model.PreviousYearQty.Sum();
+    var change = prevQty > 0 ? (int?)Math.Round(100.0 * (qty - prevQty) / prevQty) : null;
+
+    // on time = fully shipped, with the ship date on or before REQ DATE
+    var shipped = rows.Where(e => e.ShippedQty >= e.Qty && e.ShipDate != null && e.RequiredDate != null).ToList();
+    var onTime = shipped.Count(e => e.ShipDate <= e.RequiredDate);
+
+    var late = rows.Where(e => e.IsBacklog(today)).ToList();
+    int Age(OrderBookEntry e) => today.DayNumber - e.ProductionDue!.Value.DayNumber;
+    var ages = new[] { (Label: "1–30 days", From: 1, To: 30), (Label: "31–60 days", From: 31, To: 60), (Label: "61–90 days", From: 61, To: 90), (Label: "Over 90 days", From: 91, To: int.MaxValue) }
+        .Select(a => { var l = late.Where(e => Age(e) >= a.From && Age(e) <= a.To).ToList(); return (a.Label, N: l.Count, Pcs: l.Sum(e => e.ToBeSewn)); }).ToList();
+    var maxAge = Math.Max(1, ages.Max(a => a.Pcs));
+
+    var models = rows.GroupBy(e => e.Model).Select(g => (Name: g.Key, Qty: g.Sum(e => e.Qty), Sewn: g.Sum(e => Math.Min(e.Qty, e.ProducedQty))))
+        .OrderByDescending(x => x.Qty).Take(10).ToList();
+    var maxModel = Math.Max(1, models.Count == 0 ? 1 : models[0].Qty);
+    var worst = late.OrderByDescending(e => e.ToBeSewn).Take(10).ToList();
+
+    var peak = Model.ByMonth.OrderByDescending(r => r.Qty).FirstOrDefault();
+    var topCat = Model.ByCategory.OrderByDescending(r => r.Qty).FirstOrDefault();
+    var topFac = Model.ByFactory.OrderByDescending(r => r.ToBeSewn).FirstOrDefault();
+
+    var maxYoy = Math.Max(1, Math.Max(Model.ByMonth.Max(r => r.Qty), Model.PreviousYearQty.DefaultIfEmpty().Max()));
+}
+
+@if (rows.Count > 0)
+{
+<div class="si">
+    <div class="si-tiles">
+        <div class="si-tile" style="--c:#6366f1">
+            <span>Orders vs @(Model.Year - 1)</span>
+            <b>@(change is { } c ? (c > 0 ? "▲ " : c < 0 ? "▼ " : "") + Math.Abs(c) + "%" : "–")</b>
+            <small>@(prevQty > 0 ? $"{K(qty)} pcs vs {K(prevQty)} pcs, full year" : $"no orders in {Model.Year - 1}")</small>
+        </div>
+        <div class="si-tile" style="--c:#10b981">
+            <span>Shipped on time</span>
+            <b>@(shipped.Count > 0 ? P(onTime, shipped.Count) + "%" : "–")</b>
+            <small>@(shipped.Count > 0 ? $"{onTime:N0} of {shipped.Count:N0} shipped orders, by REQ DATE" : "no shipped orders with a ship date")</small>
+        </div>
+        <div class="si-tile" style="--c:#e11d48">
+            <span>Overdue sewing</span>
+            <b>@K(late.Sum(e => e.ToBeSewn))</b>
+            <small>pcs · @K(late.Sum(e => e.ToBeSewnMin)) min on @late.Count.ToString("N0") orders</small>
+        </div>
+        <div class="si-tile" style="--c:#f59e0b">
+            <span>Still to sew</span>
+            <b>@K(rows.Sum(e => e.ToBeSewnMin))</b>
+            <small>minutes · @K(rows.Sum(e => e.ToBeSewn)) pcs</small>
+        </div>
+    </div>
+
+    <div class="si-points">
+        <h6>Highlights</h6>
+        <ul>
+            @if (peak is { Qty: > 0 }) { <li>Biggest required month: <b>@peak.Key</b> with <b>@K(peak.Qty)</b> pcs (@P(peak.Qty, qty)% of the year).</li> }
+            @if (topCat is { Qty: > 0 }) { <li>Largest main category: <b>@topCat.Key</b>, <b>@P(topCat.Qty, qty)%</b> of ordered pieces.</li> }
+            @if (topFac is { ToBeSewn: > 0 }) { <li>Most still to sew: <b>@topFac.Key</b> with <b>@K(topFac.ToBeSewn)</b> pcs.</li> }
+            @if (late.Count > 0) { <li><b>@P(ages[3].N, late.Count)%</b> of overdue orders are more than 90 days past production due.</li> } else { <li>No overdue orders.</li> }
+        </ul>
+    </div>
+
+    <div class="si-grid">
+        <div class="card-lite">
+            <h6>Top 10 models by quantity</h6>
+            @foreach (var m in models)
+            {
+                <a class="si-row" href="@(b)?Tab=All&Year=@Model.Year&Q=@Uri.EscapeDataString(m.Name)" title="@m.Name: @m.Qty.ToString("N0") pcs, @P(m.Sewn, m.Qty)% sewn">
+                    <span>@m.Name</span><div><i style="width:@W(m.Qty, maxModel)%;background:#6366f1"></i></div><b>@K(m.Qty)</b><small>@P(m.Sewn, m.Qty)% sewn</small>
+                </a>
+            }
+        </div>
+        <div class="card-lite">
+            <h6>How old is the overdue work?</h6>
+            @foreach (var a in ages)
+            {
+                <div class="si-row">
+                    <span>@a.Label</span><div><i style="width:@W(a.Pcs, maxAge)%;background:#e11d48"></i></div><b>@K(a.Pcs)</b><small>@a.N.ToString("N0") orders</small>
+                </div>
+            }
+            <h6 class="mt-4">Ordered pieces: @Model.Year vs @(Model.Year - 1)</h6>
+            <div class="si-legend"><span><i style="background:#cbd5e1"></i>@(Model.Year - 1)</span><span><i style="background:#6366f1"></i>@Model.Year</span></div>
+            <div class="si-cols">
+                @for (var i = 0; i < 12; i++)
+                {
+                    var now = Model.ByMonth[i].Qty;
+                    var before = Model.PreviousYearQty[i];
+                    var name = new DateTime(Model.Year, i + 1, 1).ToString("MMM", inv);
+                    <div title="@name: @now.ToString("N0") pcs in @Model.Year · @before.ToString("N0") pcs in @(Model.Year - 1)">
+                        <p><i style="height:@W(before, maxYoy)%;background:#cbd5e1"></i><i style="height:@W(now, maxYoy)%;background:#6366f1"></i></p>
+                        <em>@name</em>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+
+    @if (worst.Count > 0)
+    {
+        <div class="card-lite mb-3">
+            <h6>Action list: biggest overdue orders</h6>
+            <div class="table-wrap"><table class="table table-sm table-hover mb-0 ob-sum">
+                <thead><tr><th>MIE PO</th><th>Model</th><th>Colour</th><th>Location</th><th>Prod due</th><th class="text-end">Days late</th><th class="text-end">Qty</th><th class="text-end">To be sew</th></tr></thead>
+                <tbody>
+                @foreach (var e in worst)
+                {
+                    <tr>
+                        <td><a href="@(b)/Edit/@e.Id">@e.MiePo</a></td><td>@e.Model</td><td>@e.Colour</td><td>@e.Location</td>
+                        <td>@(e.ProductionDue?.ToString("dd-MMM-yy", inv))</td><td class="text-end text-danger fw-semibold">@Age(e).ToString("N0")</td>
+                        <td class="text-end">@e.Qty.ToString("N0")</td><td class="text-end fw-semibold">@e.ToBeSewn.ToString("N0")</td>
+                    </tr>
+                }
+                </tbody>
+            </table></div>
+        </div>
+    }
+</div>
+}

@@ -1,0 +1,41 @@
+@using LineLoom.Domain
+@model LineLoom.Controllers.TemplatesVm
+@{ ViewData["Title"] = "TnA Templates"; }
+<form method="get" class="toolbar">
+    <input name="q" class="form-control form-control-sm" placeholder="Search templates" value="@Model.Q" style="width:240px" />
+    <select name="status" class="form-select form-select-sm" aria-label="Status"><option value="">Status</option>@foreach (var s in new[] { "Complete", "Incomplete" }) { <option selected="@(Model.Status == s)">@s</option> }</select>
+    <button class="btn btn-sm btn-outline-primary">Apply</button>
+    <span class="flex-grow-1"></span>
+    <a class="btn btn-sm btn-primary" href="/Tna/TemplateEdit">+ Create template</a>
+</form>
+<form method="get" action="/Orders" id="assignForm">
+    <div class="toolbar"><button class="btn btn-sm btn-success" id="assignBtn" disabled>Assign TnA</button><span class="small text-muted">Tick one complete template to enable.</span></div>
+    <div class="table-wrap"><table class="table table-hover table-sm align-middle mb-0">
+        <thead><tr><th></th><th>Template name</th><th>Status</th><th>Factory</th><th>Buyer</th><th class="text-end">Duration (days)</th><th class="text-end">Orders</th><th></th></tr></thead><tbody>
+        @foreach (var t in Model.Page.Items)
+        {
+            var done = t.Status == TemplateStatus.Complete;
+            <tr><td><input type="radio" name="TnaTemplate" value="@t.Id" class="form-check-input" aria-label="Select @t.Name" @(done ? "" : "disabled") /></td>
+                <td><a href="/Tna/TemplateView/@t.Id" class="fw-semibold">@t.Name</a></td>
+                <td><span class="pill pill-@(done ? "ok" : "warn")">@(done ? "Complete" : "Incomplete")</span></td>
+                <td>@(t.Factory?.Name ?? "Any")</td><td>@(t.Buyer?.Name ?? "Any")</td>
+                <td class="text-end">@(t.Steps.Count > 0 ? t.TotalDurationDays.ToString() : "--")</td><td class="text-end">@Model.AssignedCounts.GetValueOrDefault(t.Id)</td>
+                <td class="text-end text-nowrap">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="copyTpl('@t.Id', @Json.Serialize(t.Name))">Copy</button>
+                    <a class="btn btn-sm btn-outline-secondary" href="/Tna/TemplateEdit/@t.Id">Edit</a>
+                    <button type="button" class="btn btn-sm btn-outline-danger" onclick="delTpl('@t.Id', @Json.Serialize(t.Name))">Delete</button></td></tr>
+        }
+        @if (Model.Page.Total == 0) { <tr><td colspan="8" class="empty">No templates yet. Create one from the TnA step master list.</td></tr> }
+        </tbody></table></div>
+</form>
+<partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />
+<form id="actionForm" method="post">@Html.AntiForgeryToken()<input type="hidden" name="id" /><input type="hidden" name="name" /></form>
+@section Scripts {
+<script>
+    document.querySelectorAll('input[name=TnaTemplate]').forEach(r => r.addEventListener('change', () => document.getElementById('assignBtn').disabled = false));
+    document.getElementById('assignForm').addEventListener('submit', e => { e.preventDefault(); const r = document.querySelector('input[name=TnaTemplate]:checked'); if (r) location.href = '/Tna/Assign/' + r.value; });
+    function post(action, id, name) { const f = document.getElementById('actionForm'); f.action = action; f.id.value = id; f.name.value = name || ''; f.submit(); }
+    function copyTpl(id, n) { const nn = prompt('New template name', 'Copy of: ' + n); if (nn && nn.trim()) post('/Tna/TemplateCopy', id, nn.trim()); }
+    function delTpl(id, n) { if (confirm('Delete template "' + n + '"? Templates assigned to orders cannot be deleted.')) post('/Tna/TemplateDelete', id); }
+</script>
+}

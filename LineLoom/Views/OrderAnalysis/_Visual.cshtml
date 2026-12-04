@@ -1,0 +1,82 @@
+@* Animated picture of the table below: headline number, share ring and ranked bars. *@
+@model LineLoom.Controllers.OrderAnalysisVm
+@using System.Globalization
+@{
+    var inv = CultureInfo.InvariantCulture;
+    var t = Model.Table;
+    var (metric, title) = Model.Tab switch
+    {
+        "loading" => ("Minutes", "Minutes by required month"),
+        "category" => ("Minutes", "Where the sewing minutes are"),
+        "ontime" => ("Shipped orders", "Shipped orders by main category"),
+        "complexity" => ("Minutes", "Minutes by main category"),
+        "matrix" => ("Qty", "Top models by quantity"),
+        "size" => ("Total pcs", "Biggest shares of pieces"),
+        _ => ("Total pcs", "Pieces by order status"),
+    };
+    var col = t.Heads.IndexOf(metric);
+    static string K(decimal v) => v >= 1_000_000 ? (v / 1_000_000).ToString("0.##", CultureInfo.InvariantCulture) + "M" : v >= 10_000 ? (v / 1000).ToString("0.#", CultureInfo.InvariantCulture) + "K" : v.ToString("N0", CultureInfo.InvariantCulture);
+    var items = col < 0 ? new List<(string Name, decimal Value)>() : t.Rows
+        .GroupBy(r => r[0]?.ToString() ?? "")
+        .Select(g => (Name: g.Key, Value: g.Sum(r => r[col] is int or long or decimal ? Convert.ToDecimal(r[col]) : 0)))
+        .Where(x => x.Value > 0).ToList();
+    // months and statuses keep their own order; everything else is ranked
+    if (Model.Tab is not ("loading" or "status")) { items = items.OrderByDescending(x => x.Value).ToList(); }
+    var total = items.Sum(x => x.Value);
+    var colors = new[] { "#6366f1", "#ec4899", "#f59e0b", "#10b981", "#06b6d4", "#8b5cf6" };
+
+    // ring: five largest, the rest together
+    var ranked = items.OrderByDescending(x => x.Value).ToList();
+    var ring = ranked.Take(5).ToList();
+    if (ranked.Count > 5) { ring.Add(("Others", ranked.Skip(5).Sum(x => x.Value))); }
+    var stops = new List<string>();
+    decimal at = 0;
+    for (var i = 0; i < ring.Count; i++)
+    {
+        var next = at + 100 * ring[i].Value / Math.Max(1, total);
+        stops.Add($"{colors[i % colors.Length]} {at.ToString("0.##", inv)}% {next.ToString("0.##", inv)}%");
+        at = next;
+    }
+    var bars = Model.Tab == "loading" ? items.TakeLast(12).ToList() : items.Take(8).ToList();
+    var max = Math.Max(1, bars.Count == 0 ? 1 : bars.Max(x => x.Value));
+}
+@if (total > 0)
+{
+    <div class="ov">
+        <section class="ov-hero">
+            <span>Total @metric.ToLowerInvariant()</span>
+            <b data-count="@total.ToString("0", inv)">@total.ToString("N0", inv)</b>
+            <small>Largest: <strong>@ranked[0].Name</strong> · @((100 * ranked[0].Value / total).ToString("0", inv))%</small>
+        </section>
+        <section class="ov-card ov-ring">
+            <div class="ov-donut" style="background:conic-gradient(@string.Join(", ", stops))"><div><b>@ranked.Count</b><span>groups</span></div></div>
+            <ul>
+                @for (var i = 0; i < ring.Count; i++)
+                {
+                    <li><i style="background:@colors[i % colors.Length]"></i><span title="@ring[i].Name">@ring[i].Name</span><b>@((100 * ring[i].Value / total).ToString("0", inv))%</b></li>
+                }
+            </ul>
+        </section>
+        <section class="ov-card ov-bars">
+            <h6>@title</h6>
+            @for (var i = 0; i < bars.Count; i++)
+            {
+                <div title="@bars[i].Name: @bars[i].Value.ToString("N0", inv)">
+                    <span>@bars[i].Name</span>
+                    <p><i style="width:@((100 * bars[i].Value / max).ToString("0.#", inv))%;--c:@colors[i % colors.Length];--d:@(i * 60)ms"></i></p>
+                    <b>@K(bars[i].Value)</b>
+                </div>
+            }
+        </section>
+    </div>
+    <script>
+    (() => {
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        document.querySelectorAll('.ov [data-count]').forEach(el => {
+            const to = +el.dataset.count, t0 = performance.now();
+            const tick = now => { const p = Math.min(1, (now - t0) / 900); el.textContent = Math.round(to * (1 - Math.pow(1 - p, 3))).toLocaleString('en-US'); if (p < 1) requestAnimationFrame(tick); };
+            requestAnimationFrame(tick);
+        });
+    })();
+    </script>
+}

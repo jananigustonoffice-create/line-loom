@@ -1,0 +1,25 @@
+@model (LineLoom.Controllers.OrderBookFilter F, List<int> Years)
+@{
+    var f = Model.F;
+    // a whole month (yyyy-MM) shows as its first / last day
+    static string Day(string? s, bool last) =>
+        DateOnly.TryParseExact(s + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var m)
+            ? (last ? m.AddMonths(1).AddDays(-1) : m).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : s ?? "";
+}
+@* "Between year-month and year-month" filter. The Year list is only a shortcut that fills From/To with Jan–Dec of that year. *@
+<div class="ob-range" role="group" aria-label="Date range">
+    <select name="DateBy" class="form-select form-select-sm" title="Which date the range applies to" aria-label="Date range by" data-flt-default="Req">
+        <option value="Req" selected="@(f.DateBy is not ("Rec" or "Prod"))">REQ DATE</option>
+        <option value="Prod" selected="@(f.DateBy == "Prod")">After Adjust 28 days (PRO: MONTH)</option>
+        <option value="Rec" selected="@(f.DateBy == "Rec")">RECEIVED DATE</option>
+    </select>
+    <span class="small text-muted">from</span>
+    <input type="date" name="From" class="form-control form-control-sm" value="@Day(f.From, false)" title="From date (inclusive)" aria-label="From date" />
+    <span class="small text-muted">to</span>
+    <input type="date" name="To" class="form-control form-control-sm" value="@Day(f.To, true)" title="To date (inclusive)" aria-label="To date" />
+    <select class="form-select form-select-sm" aria-label="Whole year" title="Pick a year to fill From/To with Jan – Dec"
+            onchange="if(this.value){const g=this.closest('.ob-range');g.querySelector('[name=From]').value=this.value+'-01-01';g.querySelector('[name=To]').value=this.value+'-12-31';this.value='';if(this.form&&this.form.hasAttribute('data-autosubmit'))this.form.requestSubmit();}">
+        <option value="">Year…</option>
+        @foreach (var y in Model.Years) { <option value="@y">@y</option> }
+    </select>
+</div>

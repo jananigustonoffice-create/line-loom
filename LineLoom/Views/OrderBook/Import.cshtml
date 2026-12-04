@@ -1,0 +1,100 @@
+@model LineLoom.Controllers.OrderBookImportVm
+@using LineLoom.Domain
+@{
+    ViewData["Title"] = "Import " + OrderBookRules.Title(Model.Region);
+    var b = "/OrderBook/" + OrderBookRules.Slug(Model.Region);
+}
+<partial name="_BookNav" model="@((Model.Region, "import"))" />
+
+@if (Model.Error != null) { <div class="alert alert-danger" style="max-width:900px">@Model.Error</div> }
+
+@if (Model.Results != null)
+{
+    <div class="card-lite mb-3" style="max-width:900px">
+        <h6>Import finished — @Model.FileName</h6>
+        <div class="table-wrap"><table class="table table-sm mb-0">
+            <thead><tr><th>Sheet</th><th class="text-end">Added</th><th class="text-end">Updated</th><th class="text-end" title="Blank, sub-total and total rows">Rows skipped</th><th>Problems</th></tr></thead>
+            <tbody>
+            @foreach (var r in Model.Results)
+            {
+                <tr><td>@r.Sheet</td><td class="text-end">@r.Created.ToString("N0")</td><td class="text-end">@r.Updated.ToString("N0")</td><td class="text-end text-muted">@r.Skipped.ToString("N0")</td>
+                    <td class="small text-danger">@string.Join("; ", r.Problems.Take(5))@(r.Problems.Count > 5 ? $" … and {r.Problems.Count - 5} more" : "")</td></tr>
+            }
+            </tbody>
+        </table></div>
+        <div class="mt-3 d-flex gap-2"><a class="btn btn-primary" href="@b">Open the order book</a><a class="btn btn-outline-secondary" href="@b/Summary">See the summary</a><a class="btn btn-link" href="@b/Import">Import another workbook</a></div>
+    </div>
+}
+else if (Model.Token != null)
+{
+    <form method="post" action="@b/ImportRun" class="card-lite" style="max-width:1000px">
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="token" value="@Model.Token" /><input type="hidden" name="fileName" value="@Model.FileName" />
+        <h6>Step 2 — choose the sheets to bring in from <b>@Model.FileName</b></h6>
+        <div class="small text-muted mb-2">Order sheets are ticked for you; summary, pivot and presentation sheets are left out. Rows are matched on <b>MIE PO</b>, so importing a newer copy later updates the same orders instead of duplicating them. If two sheets hold the same PO (e.g. MM-26 and Myanmar-2026) the sheet lower in the list wins. Cancelled lists are applied last.</div>
+        <div class="table-wrap"><table class="table table-sm align-middle mb-0">
+            <thead><tr><th style="width:40px"><input type="checkbox" class="form-check-input" id="obAll" aria-label="Tick all" /></th><th>Sheet</th><th class="text-end">Order rows</th><th class="text-end">Month columns</th><th>Segment</th><th>Cancelled list</th><th>Note</th></tr></thead>
+            <tbody>
+            @foreach (var s in Model.Sheets)
+            {
+                var tick = s.Importable && s.Note == null;
+                <tr class="@(s.Importable ? "" : "text-muted")">
+                    <td><input type="hidden" name="sheet" value="@s.Name" disabled="@(!s.Importable)" />
+                        <input type="checkbox" class="form-check-input ob-pick" name="selected" value="@s.Name" checked="@tick" disabled="@(!s.Importable)" aria-label="Import @s.Name" /></td>
+                    <td class="fw-semibold">@s.Name</td>
+                    <td class="text-end">@(s.Importable ? s.DataRows.ToString("N0") : "–")</td>
+                    <td class="text-end">@(s.Importable ? s.MonthColumns : "")</td>
+                    <td>@if (s.Importable) { <select name="segment" class="form-select form-select-sm" style="width:140px">@foreach (var g in Model.Segments.Union(new[] { s.Segment })) { <option selected="@(g == s.Segment)">@g</option> }</select> }</td>
+                    <td>@if (s.Importable) { <input type="checkbox" class="form-check-input" name="cancelled" value="@s.Name" checked="@s.Cancelled" aria-label="@s.Name is a cancelled list" /> }</td>
+                    <td class="small text-muted">@s.Note</td>
+                </tr>
+            }
+            </tbody>
+        </table></div>
+        <div class="d-flex gap-2 mt-3"><a class="btn btn-outline-secondary" href="@b/Import">Start again</a><button class="btn btn-primary" id="obRun">Import ticked sheets</button></div>
+        <div class="small text-muted mt-2">Large workbooks can take a minute — keep this page open.</div>
+    </form>
+}
+else
+{
+    <div class="card-lite" style="max-width:760px">
+        <h6>Step 1 — upload the workbook</h6>
+        <div class="small text-muted mb-2">Use the same file you maintain today (for example <i>@(Model.Region == OrderBookRegion.SL ? "08- Blaklader All Orders … SL.xlsx" : "Amava & Guston Amava All Orders.xlsx")</i>). Columns are found by their header names — MIE PO, Model, Quality, Colour, Qty, SMV, Location, the monthly “Produced” columns, Shipped qty and so on — so every year's layout works. Formula columns are not imported; the system calculates them.</div>
+        <form method="post" action="@b/Import" enctype="multipart/form-data" id="upForm">
+            @Html.AntiForgeryToken()
+            <div id="drop" class="up-drop">
+                <div style="font-size:22px" aria-hidden="true">↑</div>
+                <input type="file" name="file" id="upFile" accept=".xlsx" class="d-none" />
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="upPick">Add From Computer</button>
+                <div class="small text-muted mt-2" id="upName">or drag and drop the .xlsx file</div>
+            </div>
+            <div class="d-flex gap-2 mt-3">
+                <a class="btn btn-outline-secondary flex-grow-1" href="@b">Cancel</a>
+                <button class="btn btn-primary" style="flex:2" id="upGo" disabled>Read workbook</button>
+            </div>
+        </form>
+    </div>
+}
+@section Scripts {
+<script>
+(() => {
+    const all = document.getElementById('obAll');
+    all?.addEventListener('change', () => document.querySelectorAll('.ob-pick:not(:disabled)').forEach(c => c.checked = all.checked));
+    document.getElementById('obRun')?.closest('form').addEventListener('submit', e => { const btn = document.getElementById('obRun'); btn.disabled = true; btn.textContent = 'Importing…'; });
+    const file = document.getElementById('upFile'); if (!file) return;
+    const drop = document.getElementById('drop'), go = document.getElementById('upGo'), name = document.getElementById('upName');
+    const pick = f => {
+        if (!f) return;
+        if (!/\.xlsx$/i.test(f.name)) { name.textContent = 'Only .xlsx files are supported'; name.classList.add('text-danger'); go.disabled = true; return; }
+        const dt = new DataTransfer(); dt.items.add(f); file.files = dt.files;
+        name.textContent = f.name; name.classList.remove('text-danger'); go.disabled = false;
+    };
+    document.getElementById('upPick').addEventListener('click', () => file.click());
+    file.addEventListener('change', () => pick(file.files[0]));
+    ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('on'); }));
+    ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('on'); }));
+    drop.addEventListener('drop', e => pick(e.dataTransfer.files[0]));
+    document.getElementById('upForm').addEventListener('submit', () => { go.disabled = true; go.textContent = 'Reading workbook…'; });
+})();
+</script>
+}

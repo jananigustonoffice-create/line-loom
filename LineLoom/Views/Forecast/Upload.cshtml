@@ -1,0 +1,116 @@
+@model LineLoom.Controllers.ForecastVm
+@using LineLoom.Domain
+@using System.Globalization
+@{
+    ViewData["Title"] = "Upload buyer forecast — " + OrderBookRules.Title(Model.Region).Replace("Order Book", "Forecast");
+    var b = "/Forecast/" + OrderBookRules.Slug(Model.Region);
+}
+<partial name="_FcNav" model="@((Model.Region, "upload"))" />
+
+@if (Model.Error != null) { <div class="alert alert-danger" style="max-width:900px">@Model.Error</div> }
+
+@if (Model.Results != null)
+{
+    <div class="card-lite mb-3" style="max-width:900px">
+        <h6>Forecast loaded — @Model.FileName</h6>
+        <div class="table-wrap"><table class="table table-sm mb-0">
+            <thead><tr><th>Sheet</th><th>Forecast of</th><th class="text-end">Models / colours</th><th class="text-end">Pcs</th><th></th></tr></thead>
+            <tbody>
+            @foreach (var r in Model.Results)
+            {
+                <tr><td>@r.Sheet</td><td>@r.Snapshot.ToString("dd-MMM-yyyy", CultureInfo.InvariantCulture)</td><td class="text-end">@r.Lines.ToString("N0")</td><td class="text-end">@r.Pcs.ToString("N0")</td><td class="small text-muted">@(r.Replaced ? "replaced the earlier upload of this date" : "")</td></tr>
+            }
+            </tbody>
+        </table></div>
+        <div class="mt-3 d-flex gap-2"><a class="btn btn-primary" href="@b">Forecast vs Actual</a><a class="btn btn-outline-secondary" href="@b/Categories">Category demand &amp; lines</a><a class="btn btn-link" href="@b/Upload">Upload another</a></div>
+    </div>
+}
+else if (Model.Token != null)
+{
+    <form method="post" action="@b/UploadRun" class="card-lite mb-3" style="max-width:1000px">
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="token" value="@Model.Token" /><input type="hidden" name="fileName" value="@Model.FileName" />
+        <h6>Step 2 — choose the buyer forecasts to bring in from <b>@Model.FileName</b></h6>
+        <div class="small text-muted mb-2">Each dated sheet is one buyer forecast. Forecasts in pieces are ticked for you; sheets in sewing minutes are left out because the system works minutes out from pieces × your SMV. A sheet of a date that is already stored replaces it. Check the <b>Forecast of</b> date — it is read from the sheet name.</div>
+        <div class="table-wrap"><table class="table table-sm align-middle mb-0">
+            <thead><tr><th style="width:40px"><input type="checkbox" class="form-check-input" id="fcAll" aria-label="Tick all" /></th><th>Sheet</th><th>Forecast of</th><th>Covers</th><th class="text-end">Models / colours</th><th class="text-end">Pcs</th><th>Note</th></tr></thead>
+            <tbody>
+            @foreach (var s in Model.Sheets)
+            {
+                var exists = Model.Uploads.Any(u => u.SnapshotDate == s.Snapshot);
+                <tr class="@(s.Importable ? "" : "text-muted")">
+                    <td><input type="hidden" name="sheet" value="@s.Name" /><input type="checkbox" class="form-check-input fc-pick" name="selected" value="@s.Name" checked="@(s.Importable && !exists)" disabled="@(!s.Importable)" aria-label="Import @s.Name" /></td>
+                    <td class="fw-semibold">@s.Name.Trim()</td>
+                    <td><input type="date" name="snapshot" class="form-control form-control-sm" style="width:150px" value="@s.Snapshot.ToString("yyyy-MM-dd")" @(s.Importable ? "" : "disabled") />@if (!s.Importable) { <input type="hidden" name="snapshot" value="@s.Snapshot.ToString("yyyy-MM-dd")" /> }</td>
+                    <td class="small">@(s.FirstMonth is { } f ? f.ToString("MMM yy", CultureInfo.InvariantCulture) + " – " + f.AddMonths(s.Months - 1).ToString("MMM yy", CultureInfo.InvariantCulture) : "")</td>
+                    <td class="text-end">@(s.Importable ? s.Lines.ToString("N0") : "–")</td><td class="text-end">@(s.Importable ? s.Pcs.ToString("N0") : "–")</td>
+                    <td class="small text-muted">@(s.Note ?? (exists ? "Already stored - ticking it replaces that forecast" : ""))</td>
+                </tr>
+            }
+            </tbody>
+        </table></div>
+        <div class="d-flex gap-2 mt-3"><a class="btn btn-outline-secondary" href="@b/Upload">Start again</a><button class="btn btn-primary" id="fcRun">Load ticked forecasts</button></div>
+        <div class="small text-muted mt-2">A large workbook can take a minute — keep this page open.</div>
+    </form>
+}
+else
+{
+    <div class="card-lite mb-3" style="max-width:820px">
+        <h6>Step 1 — upload the workbook</h6>
+        <div class="alert alert-info py-2 small">This is for the <b>first load</b> of your old workbook. From now on, new buyer forecasts are entered in the system: <a href="@b/Models">Buyer forecast models</a> → <b>+ New forecast</b>, then type or paste the quantities.</div>
+        <div class="small text-muted mb-2">The first time, upload your <i>Forecast vs Actual</i> workbook: every dated buyer forecast sheet in it (for example <i>Supplier FC 260701</i>) can be loaded in one go. Later, upload the buyer's new forecast file — a single sheet with the model, quality, colour and the monthly ETD columns works the same way.</div>
+        <form method="post" action="@b/Upload" enctype="multipart/form-data" id="upForm">
+            @Html.AntiForgeryToken()
+            <div id="drop" class="up-drop">
+                <div style="font-size:22px" aria-hidden="true">↑</div>
+                <input type="file" name="file" id="upFile" accept=".xlsx" class="d-none" />
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="upPick">Add From Computer</button>
+                <div class="small text-muted mt-2" id="upName">or drag and drop the .xlsx file</div>
+            </div>
+            <div class="d-flex gap-2 mt-3"><a class="btn btn-outline-secondary flex-grow-1" href="@b">Cancel</a><button class="btn btn-primary" style="flex:2" id="upGo" disabled>Read workbook</button></div>
+        </form>
+    </div>
+}
+
+<div class="card-lite" style="max-width:1000px">
+    <h6>Stored buyer forecasts — @OrderBookRules.Title(Model.Region).Replace("Order Book", "Forecast")</h6>
+    @if (!Model.Uploads.Any()) { <div class="small text-muted">None yet.</div> }
+    else
+    {
+    <div class="table-wrap"><table class="table table-sm align-middle mb-0">
+        <thead><tr><th>Forecast of</th><th>Covers</th><th class="text-end">Models / colours</th><th class="text-end">Pcs</th><th>Loaded from</th><th></th></tr></thead>
+        <tbody>
+        @foreach (var u in Model.Uploads)
+        {
+            <tr><td class="fw-semibold">@u.SnapshotDate.ToString("dd-MMM-yyyy", CultureInfo.InvariantCulture)</td><td>@u.FirstMonth.ToString("MMM yy", CultureInfo.InvariantCulture) – @u.LastMonth.ToString("MMM yy", CultureInfo.InvariantCulture)</td>
+                <td class="text-end">@u.LineCount.ToString("N0")</td><td class="text-end">@u.TotalPcs.ToString("N0")</td><td class="small text-muted">@u.SourceSheet · @u.SourceFile</td>
+                <td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="@b/Models?version=@u.Id">Open</a>
+                    <form method="post" action="@b/DeleteVersion" class="d-inline">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@u.Id" /><button class="btn btn-sm btn-outline-danger" data-confirm="Delete the buyer forecast of @u.SnapshotDate.ToString("dd-MMM-yyyy", CultureInfo.InvariantCulture)? Budget and the line plan are not affected.">Delete</button></form></td></tr>
+        }
+        </tbody>
+    </table></div>
+    }
+</div>
+@section Scripts {
+<script>
+(() => {
+    const all = document.getElementById('fcAll');
+    all?.addEventListener('change', () => document.querySelectorAll('.fc-pick:not(:disabled)').forEach(c => c.checked = all.checked));
+    document.getElementById('fcRun')?.closest('form').addEventListener('submit', () => setTimeout(() => { const b = document.getElementById('fcRun'); b.disabled = true; b.textContent = 'Loading…'; }, 0));
+    const file = document.getElementById('upFile'); if (!file) return;
+    const drop = document.getElementById('drop'), go = document.getElementById('upGo'), name = document.getElementById('upName');
+    const pick = f => {
+        if (!f) return;
+        if (!/\.xlsx$/i.test(f.name)) { name.textContent = 'Only .xlsx files are supported'; name.classList.add('text-danger'); go.disabled = true; return; }
+        const dt = new DataTransfer(); dt.items.add(f); file.files = dt.files;
+        name.textContent = f.name; name.classList.remove('text-danger'); go.disabled = false;
+    };
+    document.getElementById('upPick').addEventListener('click', () => file.click());
+    file.addEventListener('change', () => pick(file.files[0]));
+    ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('on'); }));
+    ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('on'); }));
+    drop.addEventListener('drop', e => pick(e.dataTransfer.files[0]));
+    document.getElementById('upForm').addEventListener('submit', () => { go.disabled = true; go.textContent = 'Reading workbook…'; });
+})();
+</script>
+}

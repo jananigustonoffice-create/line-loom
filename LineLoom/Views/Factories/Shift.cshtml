@@ -1,0 +1,132 @@
+@using LineLoom.Controllers
+@model ShiftVm
+@{
+    ViewData["Title"] = "Shift setup · " + Model.Factory.Name;
+    var f = Model.Factory; var line = Model.Line;
+    bool canPlan = User.HasClaim("perm", "*") || User.HasClaim("perm", "planning.edit");
+    bool canEdit = User.HasClaim("perm", "*") || User.HasClaim("perm", "masters.edit");
+    string MonthUrl(DateOnly m) => $"/Factories/Shift/{f.Id}?lineId={line?.Id}&month={m:yyyy-MM-dd}";
+    var cal = Model.Calendar.ToDictionary(c => c.Date);
+    var start = Model.Month.AddDays(-(((int)Model.Month.DayOfWeek + 6) % 7));
+    var holidays = Model.Holidays.ToDictionary(h => h.Date);
+    var today = LineLoom.Services.Clock.Today; var tomorrow = today.AddDays(1);
+    string Floor(LineLoom.Domain.Line l) => l.OrgNode?.Parent?.Name ?? l.OrgNode?.Name ?? "Floor 1";
+    var monthEnd = Model.Month.AddMonths(1).AddDays(-1);
+    var changedInMonth = Model.Calendar.Count(c => c.IsOverride && c.Date >= Model.Month && c.Date <= monthEnd && c.Date > today);
+}
+<div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+    <a href="/Factories" class="small">← Factories</a>
+    <select class="form-select form-select-sm" aria-label="Factory" style="width:220px" onchange="location.href='/Factories/Shift/' + this.value">@foreach (var x in Model.AllFactories) { <option value="@x.Id" selected="@(x.Id == f.Id)">@x.Name</option> }</select>
+    <a class="small" href="/Factories/Efficiency/@f.Id">Product efficiency →</a>
+    <span class="flex-grow-1"></span>
+    @if (canEdit) { <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#holModal">Add Holidays</button> }
+</div>
+<h5 class="mb-0">@f.Name — shift setup</h5>
+<div class="d-flex gap-3 mt-3 align-items-start flex-wrap">
+    <section class="card-lite" style="width:280px">
+        <b>Org hierarchy</b>
+        <div class="small text-muted">Cluster: @f.Cluster?.Name › Factory: @f.Code</div>
+        @foreach (var g in Model.Lines.GroupBy(Floor))
+        {
+            <div class="small fw-semibold my-2">@g.Key › Sewing › Section 1</div>
+            @foreach (var l in g) { <a class="btn btn-sm @(l.Id == line?.Id ? "btn-primary" : "btn-outline-secondary") me-1 mb-1" href="/Factories/Shift/@f.Id?lineId=@l.Id&month=@Model.Month.ToString("yyyy-MM-dd")">@l.Name</a> }
+        }
+        @if (Model.Lines.Count == 0) { <div class="small text-muted mt-2">No lines yet. Add them from Factories › View details &amp; lines.</div> }
+        <b class="d-block mt-3">Holidays</b>
+        @foreach (var h in Model.Holidays.Where(h => h.Date >= today.AddDays(-31)))
+        {
+            <div class="small d-flex justify-content-between align-items-center"><span>@h.Date.ToString("dd-MM-yyyy") · @h.Name</span>
+                @if (canEdit) { <form method="post" action="/Factories/DeleteHoliday" data-confirm="Delete holiday '@h.Name'?">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@h.Id" /><button class="btn btn-sm btn-link p-0 text-danger" aria-label="Delete holiday @h.Name">✕</button></form> }</div>
+        }
+        @if (!Model.Holidays.Any(h => h.Date >= today.AddDays(-31))) { <div class="small text-muted">None</div> }
+    </section>
+    <section class="card-lite flex-grow-1" style="min-width:420px">
+        @if (line == null) { <div class="empty">Choose a line.</div> }
+        else
+        {
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <b>@line.Name · @line.DefaultOperators operators · @line.DefaultHours.ToString("0.#") h default</b>
+                <div class="d-flex gap-1 align-items-center flex-wrap">
+                    <a class="btn btn-sm btn-outline-secondary" aria-label="Previous month" href="@MonthUrl(Model.Month.AddMonths(-1))">‹</a><b class="px-1">@Model.Month.ToString("MMMM yyyy")</b><a class="btn btn-sm btn-outline-secondary" aria-label="Next month" href="@MonthUrl(Model.Month.AddMonths(1))">›</a>
+                    <a class="btn btn-sm btn-outline-secondary" href="@MonthUrl(new DateOnly(today.Year, today.Month, 1))">Today</a>
+                    @if (canPlan)
+                    {
+                        <form method="post" action="/Factories/SaveLineCalendar" class="d-inline" data-confirm="Reset @changedInMonth changed day(s) of @line.Name in @Model.Month.ToString("MMMM yyyy") to @line.DefaultHours.ToString("0.#") h and @line.DefaultOperators operators?">
+                            @Html.AntiForgeryToken()<input type="hidden" name="factoryId" value="@f.Id" /><input type="hidden" name="lineId" value="@line.Id" /><input type="hidden" name="reset" value="true" /><input type="hidden" name="month" value="@Model.Month.ToString("yyyy-MM-dd")" />
+                            <input type="hidden" name="from" value="@((Model.Month > today ? Model.Month : tomorrow).ToString("yyyy-MM-dd"))" /><input type="hidden" name="to" value="@monthEnd.ToString("yyyy-MM-dd")" />
+                            <button class="btn btn-sm btn-outline-secondary" @(changedInMonth == 0 || monthEnd <= today ? "disabled" : "")>Reset month</button></form>
+                        <button class="btn btn-sm btn-primary" data-day="@tomorrow.ToString("yyyy-MM-dd")">Edit hours / workforce</button>
+                    }
+                </div>
+            </div>
+            <div class="cal mt-3">
+                @foreach (var d in new[] { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }) { <div class="fw-semibold small">@d</div> }
+                @for (var i = 0; i < 42; i++)
+                {
+                    var d = start.AddDays(i); cal.TryGetValue(d, out var c); holidays.TryGetValue(d, out var h);
+                    var inMonth = d.Month == Model.Month.Month; var editable = canPlan && d > today;
+                    <div class="cal-cell @(h != null ? "hol" : c is { IsWorking: false } ? "off" : c is { IsOverride: true } ? "chg" : "") @(d == today ? "is-today" : "") @(editable ? "cal-edit" : "")" style="opacity:@(inMonth ? 1 : .45)"
+                         @(editable ? Html.Raw($"role=\"button\" tabindex=\"0\" data-day=\"{d:yyyy-MM-dd}\" title=\"Click to edit this day\"") : Html.Raw(d <= today ? "title=\"Past days are history\"" : ""))>
+                        <b>@d.Day</b>@if (h != null) { <div class="small">@h.Name</div> }
+                        @if (c is { IsWorking: true }) { <div class="small @(c.IsOverride ? "fw-bold text-info-emphasis" : "text-primary")">@c.Hours.ToString("0.#") h · @c.Operators ops</div> }
+                    </div>
+                }
+            </div>
+            <div class="small text-muted mt-2">Yellow = holiday, grey = non-working day, blue = changed from default. Click a future day to edit it.</div>
+        }
+    </section>
+</div>
+
+<div class="modal fade" id="holModal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+    <div class="modal-header"><h6 class="modal-title">Set up holidays</h6><button class="btn-close" data-bs-dismiss="modal"></button></div>
+    <div class="modal-body">
+        <form method="post" action="/Factories/AddHoliday" class="toolbar">@Html.AntiForgeryToken()<input type="hidden" name="factoryId" value="@f.Id" />
+            <input type="date" name="date" class="form-control form-control-sm" required /><input name="name" class="form-control form-control-sm flex-grow-1" placeholder="Holiday name" required /><button class="btn btn-sm btn-primary">+ Add</button></form>
+        <table class="table table-sm mb-0"><thead><tr><th>Date</th><th>Holiday</th><th></th></tr></thead><tbody>
+        @foreach (var h in Model.Holidays)
+        {
+            <tr><td>@h.Date.ToString("dd-MM-yyyy")</td><td>@h.Name</td><td class="text-end"><form method="post" action="/Factories/DeleteHoliday" class="d-inline" data-confirm="Delete holiday '@h.Name'?">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@h.Id" /><button class="btn btn-sm btn-outline-danger">Delete</button></form></td></tr>
+        }
+        @if (Model.Holidays.Count == 0) { <tr><td colspan="3" class="empty">No holidays.</td></tr> }
+        </tbody></table>
+    </div></div></div></div>
+
+@if (line != null && canPlan)
+{
+    <div class="modal fade" id="calModal" tabindex="-1"><div class="modal-dialog"><form method="post" action="/Factories/SaveLineCalendar" class="modal-content" id="calForm">
+        @Html.AntiForgeryToken()<input type="hidden" name="factoryId" value="@f.Id" /><input type="hidden" name="lineId" value="@line.Id" /><input type="hidden" name="month" value="@Model.Month.ToString("yyyy-MM-dd")" /><input type="hidden" name="reset" value="false" id="calReset" />
+        <div class="modal-header"><h6 class="modal-title">Edit working hours / workforce · @line.Name</h6><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+        <div class="modal-body"><div class="row g-2">
+            <div class="col-6"><label class="small text-muted">From</label><input type="date" name="from" id="calFrom" class="form-control form-control-sm" min="@tomorrow.ToString("yyyy-MM-dd")" required /></div>
+            <div class="col-6"><label class="small text-muted">To</label><input type="date" name="to" id="calTo" class="form-control form-control-sm" min="@tomorrow.ToString("yyyy-MM-dd")" required /></div>
+            <div class="col-12 small text-danger d-none" id="calBad">To must be on or after From.</div>
+            <div class="col-4"><label class="small text-muted">Working hours</label><input type="number" name="hours" min="0" max="24" step="0.5" class="form-control form-control-sm" placeholder="@line.DefaultHours.ToString("0.#")" /></div>
+            <div class="col-4"><label class="small text-muted">Operator count</label><input type="number" name="operators" min="0" class="form-control form-control-sm" placeholder="@line.DefaultOperators" /></div>
+            <div class="col-4"><label class="small text-muted">Helper count</label><input type="number" name="helpers" min="0" class="form-control form-control-sm" /></div>
+        </div>
+        <div class="small fw-semibold mt-3">Apply to lines</div>
+        <div class="d-flex flex-wrap gap-3 small">
+            <label class="d-flex gap-1"><input type="checkbox" class="form-check-input" id="calAll" /> <b>All</b></label>
+            @foreach (var l in Model.Lines) { <label class="d-flex gap-1"><input type="checkbox" class="form-check-input cal-line" name="lineIds" value="@l.Id" checked="@(l.Id == line.Id)" /> @l.Name</label> }
+        </div>
+        <label class="small mt-2 d-flex gap-1"><input type="checkbox" class="form-check-input" name="includeNonWorking" value="true" /> Include non-working days and holidays</label>
+        <div class="small text-muted mt-2">Leave a field empty to keep it unchanged. Changes apply from tomorrow and strips on these lines re-flow automatically.</div></div>
+        <div class="modal-footer"><button type="submit" class="btn btn-sm btn-link me-auto" title="Remove changes in this range" onclick="document.getElementById('calReset').value='true'">Reset to default</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-sm btn-primary" onclick="document.getElementById('calReset').value='false'">Save</button></div></form></div></div>
+}
+@section Scripts {
+<script>
+(() => {
+    const m = document.getElementById('calModal'); if (!m) return;
+    const modal = new bootstrap.Modal(m), from = document.getElementById('calFrom'), to = document.getElementById('calTo');
+    const open = d => { from.value = d; to.value = d; check(); modal.show(); };
+    const check = () => document.getElementById('calBad').classList.toggle('d-none', !(from.value && to.value && to.value < from.value));
+    from.onchange = () => { if (to.value < from.value) to.value = from.value; check(); }; to.onchange = check;
+    document.querySelectorAll('[data-day]').forEach(c => { c.addEventListener('click', () => open(c.dataset.day)); c.addEventListener('keydown', e => e.key === 'Enter' && open(c.dataset.day)); });
+    const lines = [...document.querySelectorAll('.cal-line')], all = document.getElementById('calAll');
+    const sync = () => all.checked = lines.every(x => x.checked);
+    all.onchange = () => lines.forEach(x => x.checked = all.checked); lines.forEach(x => x.onchange = sync); sync();
+    document.getElementById('calForm').addEventListener('submit', e => { if (!lines.some(x => x.checked) || to.value < from.value) { e.preventDefault(); check(); } });
+})();
+</script>
+}

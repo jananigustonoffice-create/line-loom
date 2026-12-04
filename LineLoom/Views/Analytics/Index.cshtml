@@ -1,0 +1,58 @@
+@model LineLoom.Controllers.AnalyticsVm
+@{
+    ViewData["Title"] = "Analytics"; var k = Model.Kpi;
+    string Tab(string t, string label) => $"<li class='nav-item'><a class='nav-link {(Model.Tab == t ? "active" : "")}' href='/Analytics?tab={t}'>{label}</a></li>";
+}
+<ul class="nav nav-tabs mb-3">@Html.Raw(Tab("DASHBOARD", "DASHBOARD"))@Html.Raw(Tab("KPIS", "IN-HOUSE KPIs"))</ul>
+@if (Model.Tab == "DASHBOARD")
+{
+    <div class="card-lite text-center py-5" style="border-style:dashed">
+        <b>Embedded BI dashboard</b>
+        <div class="small text-muted">Connect Metabase or Superset through a signed embed URL (OU-07). Set it up once a BI server is available; this screen then shows its dashboards filtered by the user's factories.</div>
+    </div>
+}
+else if (k != null)
+{
+    <div class="d-flex justify-content-between align-items-end flex-wrap gap-2 mb-3">
+        <div><b class="fs-5">KPIs and Analytics</b><div class="small text-muted">Actuals come from the produced quantities uploaded on orders. Last updated @TimeZoneInfo.ConvertTimeFromUtc(k.UpdatedAt, TimeZoneInfo.Local).ToString("dd-MM-yyyy HH:mm:ss").</div></div>
+        <form method="get" class="d-flex flex-wrap gap-2 align-items-end">
+            <input type="hidden" name="tab" value="KPIS" />
+            <select name="factory" class="form-select form-select-sm"><option value="">All factories</option>@foreach (var f in Model.Factories) { <option value="@f.Id" selected="@(f.Id == Model.Factory)">@f.Name</option> }</select>
+            <input type="date" name="date" class="form-control form-control-sm" value="@Model.Date.ToString("yyyy-MM-dd")" />
+            <button class="btn btn-sm btn-outline-primary">Apply</button>
+            <button class="btn btn-sm btn-primary" title="Re-read the latest production data">Sync now</button>
+        </form>
+    </div>
+    <div class="row g-3 mb-3 kpi-row">
+        @foreach (var (label, value) in new[] { ("Planned production", k.Planned.ToString("N0")), ("Achieved production", k.Actual.ToString("N0")), ("Planned SAH", $"{k.PlannedSah:0.0} h"),
+            ("Actual SAH", $"{k.ActualSah:0.0} h"), ("Planned efficiency", k.Lines.Sum(l => l.AvailMin) > 0 ? $"{k.PlannedEff:0.0}%" : "--"), ("Actual efficiency", k.Lines.Sum(l => l.AvailMin) > 0 ? $"{k.ActualEff:0.0}%" : "--") })
+        {
+            <div class="col-6 col-lg-4 col-xl-2"><div class="card-lite mb-0"><div class="small text-muted">@label</div><div class="fs-4 fw-semibold">@value</div></div></div>
+        }
+    </div>
+    <section class="card-lite">
+        <h6>Actual against planned production per line · @Model.Date.ToString("dd-MM-yyyy")</h6>
+        @{
+            var max = Math.Max(1, k.Lines.Select(l => Math.Max(l.Planned, l.Actual)).DefaultIfEmpty(1).Max());
+            var width = Math.Max(600, k.Lines.Count * 70);
+        }
+        @if (k.Lines.Count == 0) { <div class="empty">No lines to show.</div> }
+        else
+        {
+            <div style="overflow-x:auto">
+            <svg viewBox="0 0 @width 310" role="img" aria-label="Planned vs actual pieces per line" style="width:100%;min-width:@(width)px;max-height:300px">
+                @for (var i = 0; i < k.Lines.Count; i++)
+                {
+                    var x = k.Lines[i]; var bx = 40 + i * 70; var h1 = x.Planned / (double)max * 200; var h2 = x.Actual / (double)max * 200;
+                    <g>
+                        <rect x="@bx" y="@((220 - h1).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))" width="24" height="@h1.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)" fill="#c7cdf7"><title>Planned @x.Planned</title></rect>
+                        <rect x="@(bx + 26)" y="@((220 - h2).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))" width="24" height="@h2.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)" fill="@(x.Actual >= x.Planned ? "#0f766e" : "#c2410c")"><title>Actual @x.Actual</title></rect>
+                        <text x="@(bx + 25)" y="236" font-size="10" text-anchor="end" fill="#64748b" transform="rotate(-40 @(bx + 25) 236)">@x.Factory @x.Line</text>
+                    </g>
+                }
+                <line x1="30" x2="@width" y1="220" y2="220" stroke="#a1a1aa" />
+            </svg></div>
+            <div class="small text-muted d-flex gap-3"><span style="color:#8b93e8">■ planned</span><span style="color:#0f766e">■ actual ≥ plan</span><span style="color:#c2410c">■ actual &lt; plan</span></div>
+        }
+    </section>
+}

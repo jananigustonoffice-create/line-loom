@@ -1,0 +1,78 @@
+@using LineLoom.Domain
+@model LineLoom.Controllers.AssignVm
+@{
+    ViewData["Title"] = "Assign TnA"; var t = Model.Template; var complete = t.Status == TemplateStatus.Complete;
+    string Qs(params string[] drop) => string.Join("&", Context.Request.Query.Where(k => !drop.Contains(k.Key, StringComparer.OrdinalIgnoreCase)).Select(k => $"{k.Key}={Uri.EscapeDataString(k.Value.ToString())}"));
+    string D(DateOnly? d) => d?.ToString("dd-MM-yyyy") ?? "--";
+}
+<div class="d-flex gap-3 mb-2 small"><a href="/Tna/TemplateView/@t.Id">← Template</a><a href="/Tna/Templates">All templates</a></div>
+<form method="post" action="/Tna/AssignPost" id="assignForm">
+    @Html.AntiForgeryToken()<input type="hidden" name="templateId" value="@t.Id" /><input type="hidden" name="returnUrl" value="@(Context.Request.Path + Context.Request.QueryString)" />
+    <section class="card-lite">
+        <div class="d-flex flex-wrap justify-content-between align-items-end gap-3">
+            <div class="d-flex flex-wrap gap-4 align-items-end">
+                <div><div class="small text-muted">TnA to allocate</div><b>@t.Name</b></div>
+                <div><div class="small text-muted">Factory</div><b>@(t.Factory?.Name ?? "Any")</b></div>
+                <div><div class="small text-muted">Buyer</div><b>@(t.Buyer?.Name ?? "Any")</b></div>
+                <div><div class="small text-muted">Duration</div><b>@Model.Duration days · @t.Steps.Count steps</b></div>
+                <div><label class="small text-muted" for="mode">Target dates</label>
+                    <select id="mode" name="mode" class="form-select form-select-sm" onchange="location.href='/Tna/Assign/@t.Id?@Html.Raw(Qs("mode"))&mode=' + this.value">
+                        <option value="TODAY" selected="@(Model.Mode == "TODAY")">Start from today</option>
+                        <option value="DELIVERY" selected="@(Model.Mode == "DELIVERY")">Back-calculate from delivery date</option>
+                    </select></div>
+            </div>
+            <button class="btn btn-primary" id="assignBtn" disabled @(complete ? "" : "title=\"Complete the template before assigning it\"")>Assign TnA to <span id="selN"></span> Orders</button>
+        </div>
+    </section>
+</form>
+@if (!complete) { <div class="alert alert-warning py-2 small">This template is a draft. Finish it (Edit › Review › Save) before assigning.</div> }
+<form method="get" class="toolbar flex-wrap">
+    <input type="hidden" name="mode" value="@Model.Mode" />
+    <div class="btn-group btn-group-sm" role="tablist">
+        <a class="btn @(Model.Scope == "match" ? "btn-primary" : "btn-outline-secondary")" href="/Tna/Assign/@t.Id?@Qs("scope")&scope=match">Matching orders</a>
+        <a class="btn @(Model.Scope == "all" ? "btn-primary" : "btn-outline-secondary")" href="/Tna/Assign/@t.Id?@Qs("scope")&scope=all">All active orders</a>
+    </div>
+    <input type="hidden" name="scope" value="@Model.Scope" />
+    <input name="q" class="form-control form-control-sm" placeholder="Search order / style / PO" value="@Model.Q" style="width:220px" />
+    <select name="buyer" class="form-select form-select-sm" aria-label="Buyer" style="width:170px"><option value="">Buyer</option>@foreach (var b in Model.Buyers) { <option value="@b.Id" selected="@(Model.Buyer == b.Id)">@b.Name</option> }</select>
+    <select name="season" class="form-select form-select-sm" aria-label="Season" style="width:130px"><option value="">Season</option>@foreach (var s in Model.Seasons) { <option selected="@(Model.Season == s)">@s</option> }</select>
+    <select name="pt" class="form-select form-select-sm" aria-label="Product type" style="width:170px"><option value="">Product type</option>@foreach (var p in Model.ProductTypes) { <option value="@p.Id" selected="@(Model.Pt == p.Id)">@p.Name</option> }</select>
+    <select name="fac" class="form-select form-select-sm" aria-label="Factory" style="width:180px"><option value="">Factory</option>@foreach (var f in Model.Factories) { <option value="@f.Id" selected="@(Model.Fac == f.Id.ToString())">@f.Name</option> }<option value="none" selected="@(Model.Fac == "none")">Not allocated</option></select>
+    <select name="tna" class="form-select form-select-sm" aria-label="TnA" style="width:140px"><option value="">TnA</option><option value="no" selected="@(Model.Tna == "no")">Not assigned</option><option value="yes" selected="@(Model.Tna == "yes")">Assigned</option></select>
+    <button class="btn btn-sm btn-outline-primary">Apply</button>
+</form>
+<div class="small text-muted mb-1">@(Model.Scope == "all" ? "All active orders." : "Active orders for this template's buyer or factory. Switch to 'All active orders' to assign to others.")
+    @if (Model.Total > Model.Rows.Count) { <span class="text-warning-emphasis">Showing the first @Model.Rows.Count of @Model.Total — narrow the filters to see the rest.</span> }</div>
+<div class="table-wrap"><table class="table table-sm table-hover align-middle mb-0 no-stack">
+    <thead><tr><th><input type="checkbox" class="form-check-input" id="selAll" aria-label="Select all filtered orders" /></th>
+        @foreach (var h in new[] { "Order Id", "Buyer", "Style", "Season", "PO", "Color", "Product type", "SMV", "Order qty", "Delivery", "Factory", "First target", "Current TnA" }) { <th>@h</th> }</tr></thead>
+    <tbody>
+    @foreach (var r in Model.Rows)
+    {
+        <tr data-row style="cursor:pointer">
+            <td><input type="checkbox" class="form-check-input" form="assignForm" name="orderIds" value="@r.Id" data-has-tna="@(r.CurrentTna != null ? "1" : "0")" aria-label="Select @r.Key" /></td>
+            <td><a href="/Orders/Details/@r.Id">@r.Key</a></td><td>@r.Buyer</td><td>@r.Style</td><td>@(r.Season ?? "--")</td><td>@r.Po</td><td>@r.Color</td><td>@r.ProductType</td>
+            <td>@(r.Smv?.ToString("0.##") ?? "--")</td><td>@r.Qty.ToString("N0")</td><td>@D(r.Delivery)</td><td>@(r.Factories == "" ? "--" : r.Factories)</td>
+            <td>@D(r.FirstTarget)@if (r.Tight) { <span class="pill pill-warn ms-1" title="TnA finishes after the delivery date">tight</span> }</td>
+            <td>@(r.CurrentTna ?? "--")</td>
+        </tr>
+    }
+    @if (Model.Rows.Count == 0) { <tr><td colspan="14" class="empty">No orders match. Try 'All active orders' or clear the filters.</td></tr> }
+    </tbody></table></div>
+@section Scripts {
+<script>
+(() => {
+    const boxes = [...document.querySelectorAll('input[name=orderIds]')], btn = document.getElementById('assignBtn'), all = document.getElementById('selAll');
+    const complete = @(complete ? "true" : "false");
+    const sync = () => { const n = boxes.filter(b => b.checked).length; document.getElementById('selN').textContent = n || ''; btn.disabled = !n || !complete; all.checked = boxes.length > 0 && boxes.every(b => b.checked); };
+    all.addEventListener('change', () => { boxes.forEach(b => b.checked = all.checked); sync(); });
+    boxes.forEach(b => b.addEventListener('change', sync));
+    document.querySelectorAll('tr[data-row]').forEach(tr => tr.addEventListener('click', e => { if (e.target.closest('a,input')) return; const b = tr.querySelector('input'); b.checked = !b.checked; sync(); }));
+    document.getElementById('assignForm').addEventListener('submit', e => {
+        const n = boxes.filter(b => b.checked && b.dataset.hasTna === '1').length;
+        if (n && !confirm(`${n} selected order(s) already have a TnA. Their steps and progress will be replaced (completed steps that are also in this template keep their completed date).\n\nReplace and assign?`)) e.preventDefault();
+    });
+    sync();
+})();
+</script>
+}

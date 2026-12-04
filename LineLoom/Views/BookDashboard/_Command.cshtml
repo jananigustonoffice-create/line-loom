@@ -1,0 +1,58 @@
+@* Management charts: prepares the figures; wwwroot/js/bookdash.js draws them. *@
+@model LineLoom.Controllers.BookDashboardVm
+@using System.Globalization
+@using System.Text.Json
+@{
+    var inv = CultureInfo.InvariantCulture;
+    var today = Model.Today;
+    var month = new DateOnly(today.Year, today.Month, 1);
+    var open = Model.Open;
+    var me = Model.Books.First(x => x.Region == Model.Region);
+    var ahead = Enumerable.Range(0, 6).Select(i => month.AddMonths(i)).ToList();
+    bool In(DateOnly? d, DateOnly m) => d is { } x && x.Year == m.Year && x.Month == m.Month;
+
+    // forecast not yet ordered for ETD month m+1 has to be sewn about a month earlier (the 28 adjust days)
+    decimal Expected(DateOnly m) => Model.Ahead.Where(a => a.Month == m.AddMonths(1) && a.FcMin > 0).Sum(a => Math.Max(0, a.FcMin - a.BookedMin));
+
+    var data = new
+    {
+        capacity = Math.Round(me.RunRateMin),
+        months = ahead.Select((m, i) => new
+        {
+            label = m.ToString("MMM yy", inv),
+            pastDue = i == 0 ? Math.Round(open.Where(e => e.ProductionDue is { } d && d < month).Sum(e => e.ToBeSewnMin)) : 0m,
+            firm = Math.Round(open.Where(e => In(e.ProductionDue, m)).Sum(e => e.ToBeSewnMin)),
+            expected = Math.Round(Expected(m)),
+        }),
+        status = new[]
+        {
+            new { name = "Overdue", color = "#e11d48", pcs = open.Where(e => e.IsBacklog(today)).Sum(e => e.BalanceToShip) },
+            new { name = "Ready to ship", color = "#10b981", pcs = open.Where(e => !e.IsBacklog(today) && e.ToBeSewn == 0).Sum(e => e.BalanceToShip) },
+            new { name = "In production", color = "#3b82f6", pcs = open.Where(e => !e.IsBacklog(today) && e.ToBeSewn > 0 && e.ProducedQty > 0).Sum(e => e.BalanceToShip) },
+            new { name = "Not started", color = "#94a3b8", pcs = open.Where(e => !e.IsBacklog(today) && e.ToBeSewn > 0 && e.ProducedQty == 0).Sum(e => e.BalanceToShip) },
+        },
+        factories = open.Where(e => e.ToBeSewn > 0).GroupBy(e => e.Factory ?? "(no location)").OrderByDescending(g => g.Sum(e => e.ToBeSewnMin)).Select(g => new
+        {
+            name = g.Key,
+            rate = Math.Round(Model.FactoryRate.GetValueOrDefault(g.Key)),
+            past = Math.Round(g.Where(e => e.ProductionDue is { } d && d < month).Sum(e => e.ToBeSewnMin)),
+            cells = ahead.Select(m => Math.Round(g.Where(e => In(e.ProductionDue, m)).Sum(e => e.ToBeSewnMin))),
+        }),
+        trend = Model.Trend.Select(t =>
+        {
+            var shipped = Model.Shipped.Where(s => In(s.Shipped, t.Month)).ToList();
+            return new
+            {
+                label = t.Month.ToString("MMM", inv), received = t.Received, sewn = t.Sewn,
+                onTime = shipped.Count == 0 ? (int?)null : (int)Math.Round(100.0 * shipped.Count(s => s.Shipped <= s.Required) / shipped.Count),
+            };
+        }),
+        categories = Model.Categories.OrderByDescending(c => c.Demand).Take(8)
+            .Select(c => new { name = c.Category == 0 ? "No category" : c.Name.Length > 0 ? c.Name : "Category " + c.Category, demand = Math.Round(c.Demand), output = Math.Round(c.Recent) }),
+    };
+}
+<link rel="stylesheet" href="~/css/bookdash.css" asp-append-version="true" />
+<div class="cm" id="bdCmd"></div>
+<div class="small text-muted mb-3">Capacity = average minutes sewn per month in the last 3 full months. Confirmed = minutes still to sew by production due month. Expected = forecast not yet ordered, placed one month before its ETD month. The current month shows full capacity although part of it has passed.</div>
+<script type="application/json" id="bdData">@Html.Raw(JsonSerializer.Serialize(data))</script>
+<script src="~/js/bookdash.js" asp-append-version="true"></script>

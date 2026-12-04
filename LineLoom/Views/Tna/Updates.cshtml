@@ -1,0 +1,95 @@
+@using LineLoom.Domain
+@model LineLoom.Controllers.UpdatesVm
+@{
+    ViewData["Title"] = "TnA Updates"; var f = Model.F; var ret = Context.Request.Path + Context.Request.QueryString; var today = DateOnly.FromDateTime(DateTime.Now);
+    string Qs(params string[] drop) => string.Join("&", Context.Request.Query.Where(k => !drop.Contains(k.Key, StringComparer.OrdinalIgnoreCase)).Select(k => $"{k.Key}={Uri.EscapeDataString(k.Value.ToString())}"));
+    string TabUrl(string b) => "/Tna/Updates?" + Qs("Bucket", "tab", "page") + "&Bucket=" + b;
+    var tabColors = new Dictionary<string, (string Bg, string Fg)> { ["Overdue"] = ("#fde2e2", "#991b1b"), ["Today"] = ("#ffedd5", "#9a3412"), ["Upcoming"] = ("#dcfce7", "#166534") };
+    string Rid(LineLoom.Controllers.StepPanelVm r) => "d" + r.Step.Id.ToString("N");
+    IEnumerable<(string, string)> Opts(IEnumerable<string> xs) => xs.Select(x => (x, x));
+}
+<div class="upd-tabs" role="tablist">
+    @foreach (var b in new[] { "Overdue", "Today", "Upcoming" })
+    {
+        <a role="tab" aria-selected="@(b == f.Bucket ? "true" : "false")" href="@TabUrl(b)" style="background:@tabColors[b].Bg;color:@tabColors[b].Fg;border-color:@(b == f.Bucket ? tabColors[b].Fg : "transparent")">@b <span class="pill pill-grey ms-1">@Model.Counts[b]</span></a>
+    }
+</div>
+<form method="get" class="toolbar flex-wrap" id="updFilters">
+    <input type="hidden" name="Bucket" value="@f.Bucket" />
+    <select name="Buyer" class="form-select form-select-sm" aria-label="Buyer" style="width:170px"><option value="">Buyer</option>@foreach (var b in Model.Buyers) { <option value="@b.Id" selected="@(f.Buyer == b.Id)">@b.Name</option> }</select>
+    @foreach (var (key, label, val, list) in new[] { ("Style", "Style", f.Style, Model.Styles), ("Season", "Season", f.Season, Model.Seasons), ("Po", "PO", f.Po, Model.Pos), ("Color", "Color", f.Color, Model.Colors) })
+    {
+        <select name="@key" class="form-select form-select-sm" aria-label="@label" style="width:130px"><option value="">@label</option>@foreach (var (v, l) in Opts(list)) { <option value="@v" selected="@(val == v)">@l</option> }</select>
+    }
+    <select name="Critical" class="form-select form-select-sm" aria-label="Critical" style="width:110px"><option value="">Critical</option><option value="true" selected="@(f.Critical == "true")">Yes</option><option value="false" selected="@(f.Critical == "false")">No</option></select>
+    <input name="OrderId" class="form-control form-control-sm" placeholder="Order Id" aria-label="Order Id" value="@f.OrderId" style="width:150px" />
+    <select name="Person" class="form-select form-select-sm" aria-label="Responsible person" style="width:190px"><option value="">Responsible person</option>@foreach (var u in Model.People) { <option value="@u.Id" selected="@(f.Person == u.Id)">@u.Name</option> }</select>
+    <select name="Step" class="form-select form-select-sm" aria-label="Step" style="width:190px"><option value="">Step</option>@foreach (var l in Model.Library) { <option value="@l.Id" selected="@(f.Step == l.Id)">@l.Name</option> }</select>
+    <select name="Team" class="form-select form-select-sm" aria-label="Team" style="width:150px"><option value="">Team</option>@foreach (var t in Model.Teams) { <option value="@t.Id" selected="@(f.Team == t.Id)">@t.Name</option> }</select>
+    <select name="InProg" class="form-select form-select-sm" aria-label="In progress steps" style="width:160px"><option value="">In progress steps</option><option value="yes" selected="@(f.InProg == "yes")">Only in progress</option><option value="no" selected="@(f.InProg == "no")">Not started</option></select>
+    <select name="Prereq" class="form-select form-select-sm" aria-label="Prerequisite steps" style="width:170px"><option value="">Prerequisite steps</option><option value="complete" selected="@(f.Prereq == "complete")">Complete</option><option value="pending" selected="@(f.Prereq == "pending")">Pending</option></select>
+    <span class="small text-muted d-inline-flex align-items-center gap-1">Target date
+        <input type="date" name="TargetFrom" class="form-control form-control-sm" value="@f.TargetFrom?.ToString("yyyy-MM-dd")" aria-label="Target date from" style="width:140px" />→
+        <input type="date" name="TargetTo" class="form-control form-control-sm" value="@f.TargetTo?.ToString("yyyy-MM-dd")" aria-label="Target date to" style="width:140px" /></span>
+    <button class="btn btn-sm btn-outline-primary">Apply</button>
+    @if (f.Count > 0) { <a class="btn btn-sm btn-link" href="/Tna/Updates?Bucket=@f.Bucket">Clear filters (@f.Count)</a> }
+</form>
+
+<form method="post" action="/Tna/BulkComplete" id="bulkForm" data-confirm="Mark the ticked steps as complete with today's date? Steps whose pre-requisites are still open are skipped.">@Html.AntiForgeryToken()<input type="hidden" name="returnUrl" value="@ret" /></form>
+<form method="post" action="/Tna/RefreshFromPlan" id="refreshForm">@Html.AntiForgeryToken()<input type="hidden" name="returnUrl" value="@ret" /></form>
+    <div class="toolbar">
+        <button type="submit" form="refreshForm" class="btn btn-sm btn-outline-secondary" title="Copy PSD / PED from the planning board into 'Date from plan'">↻ Refresh dates from plan</button>
+        @if (Model.Page.Total > 0) { <a class="btn btn-sm btn-outline-secondary" href="/Tna/UpdatesExport?@Qs("page", "pageSize")">Export</a> } else { <button type="button" class="btn btn-sm btn-outline-secondary" disabled>Export</button> }
+        <button form="bulkForm" class="btn btn-sm btn-primary d-none" id="bulkBtn">Mark as complete (<span id="bulkN">0</span>)</button>
+        <button type="button" class="btn btn-sm btn-link d-none" id="bulkClear">Clear selection</button>
+    </div>
+    <div class="table-wrap"><table class="table table-sm align-middle mb-0 no-stack">
+        <thead><tr><th style="width:30px"><input type="checkbox" class="form-check-input" id="selPage" aria-label="Select all on this page" /></th><th>Steps</th><th>Buyer</th><th>Target date</th><th>Date from plan</th><th>Expected</th><th>Delay</th></tr></thead><tbody>
+        @foreach (var r in Model.Page.Items)
+        {
+            var s = r.Step; var name = s.TemplateStep?.LibraryStep?.Name;
+            var delay = TnaRules.DelayDays(s.TargetDate, null, today); var band = TnaRules.DelayBand(delay, Model.Config.TnaSlightMajorDays);
+            <tr class="upd-row" data-toggle="@Rid(r)" style="cursor:pointer">
+                <td><input type="checkbox" class="form-check-input" form="bulkForm" name="ids" value="@s.Id" aria-label="Select @name for @s.Order?.OrderKey" @(r.CanAct ? "" : "disabled title=\"Not yours to update\"") /></td>
+                <td>
+                    <div class="small text-muted d-flex align-items-center gap-1 flex-wrap">
+                        <span class="order-key">@s.Order?.OrderKey</span>
+                        <button type="button" class="btn btn-sm btn-link p-0 lh-1" title="Copy order id" aria-label="Copy order id" data-copy="@s.Order?.OrderKey">⧉</button>
+                        <span class="pill @(r.PrereqsDone ? "pill-ok" : "pill-warn")">@(r.PrereqsDone ? "Pre-requisite steps complete" : "Pre-requisite pending")</span>
+                    </div>
+                    <b>@name</b>
+                    @if (s.TemplateStep?.Critical == true) { <span class="pill pill-bad ms-1">Critical</span> }
+                    @if (s.Status == StepStatus.InProgress) { <span class="pill pill-info ms-1">In progress</span> }
+                    <span class="small text-muted ms-1" data-caret>▼</span>
+                </td>
+                <td>@s.Order?.Buyer?.Name</td><td>@s.TargetDate.ToString("dd-MM-yyyy")</td><td>@(s.DateFromPlan?.ToString("dd-MM-yyyy") ?? "--")</td><td>@(s.ExpectedDate?.ToString("dd-MM-yyyy") ?? "--")</td>
+                <td>@if (delay > 0) { <span class="pill @(band == "Major" ? "pill-bad" : "pill-warn")">@delay d @band.ToLower()</span> } else { <text>--</text> }</td>
+            </tr>
+            <tr id="@Rid(r)" class="d-none"><td colspan="7" class="bg-light"><partial name="_StepPanel" model="r" /></td></tr>
+        }
+        @if (Model.Page.Total == 0) { <tr><td colspan="7" class="empty">@(f.Count > 0 ? "No steps match these filters." : $"No {f.Bucket.ToLower()} steps.")</td></tr> }
+        </tbody></table></div>
+<partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />
+@section Scripts {
+<script>
+(() => {
+    const boxes = () => [...document.querySelectorAll('input[form=bulkForm][name=ids]:not(:disabled)')];
+    const sync = () => {
+        const n = boxes().filter(b => b.checked).length;
+        document.getElementById('bulkN').textContent = n;
+        document.getElementById('bulkBtn').classList.toggle('d-none', !n); document.getElementById('bulkClear').classList.toggle('d-none', !n);
+        const all = boxes(); document.getElementById('selPage').checked = all.length > 0 && all.every(b => b.checked);
+    };
+    document.getElementById('selPage').addEventListener('change', e => { boxes().forEach(b => b.checked = e.target.checked); sync(); });
+    document.getElementById('bulkClear').addEventListener('click', () => { boxes().forEach(b => b.checked = false); sync(); });
+    document.querySelectorAll('input[form=bulkForm][name=ids]').forEach(b => { b.addEventListener('change', sync); b.addEventListener('click', e => e.stopPropagation()); });
+    document.querySelectorAll('tr.upd-row').forEach(tr => tr.addEventListener('click', e => {
+        if (e.target.closest('a,button,input')) return;
+        const row = document.getElementById(tr.dataset.toggle);
+        const open = row.classList.toggle('d-none') === false;
+        tr.style.background = open ? 'var(--acc-tint, #f0fdfa)' : '';
+        tr.querySelector('[data-caret]').textContent = open ? '▲' : '▼';
+    }));
+})();
+</script>
+}

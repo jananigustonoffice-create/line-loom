@@ -1,0 +1,158 @@
+@using LineLoom.Domain
+@model LineLoom.Controllers.TnaBoardVm
+@{
+    ViewData["Title"] = "TnA Board";
+    var from = Model.From; var W = Model.W; var days = Model.Days; var weekly = Model.Weekly; var today = Model.Today; var F = Model.F;
+    // keep the filter query, replace from / view
+    string Qs(params string[] drop) => string.Join("&", Context.Request.Query.Where(k => !drop.Contains(k.Key, StringComparer.OrdinalIgnoreCase)).SelectMany(k => k.Value.Select(v => $"{Uri.EscapeDataString(k.Key)}={Uri.EscapeDataString(v ?? "")}")));
+    string Nav(DateOnly f) => $"/Tna/Board?{Qs("from")}&from={f:yyyy-MM-dd}";
+    var step = weekly ? 14 : 30;
+    var dates = Enumerable.Range(0, days).Select(i => from.AddDays(i)).ToList();
+    var months = dates.GroupBy(d => (d.Year, d.Month)).Select(g => (Label: new DateOnly(g.Key.Year, g.Key.Month, 1).ToString("MMM yyyy"), N: g.Count())).ToList();
+    var todayIdx = today.DayNumber - from.DayNumber;
+    var wd = new[] { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
+    var cats = TnaRules.Categories;
+    var ret = Context.Request.Path + Context.Request.QueryString;
+    var bf = new (string Key, string Label, string Kind)[] { ("order", "Order ID", "text"), ("delivery", "Delivery date", "date"), ("buyer", "Buyer", "multi"), ("style", "Style", "multi"), ("status", "Status", "multi"), ("team", "Team", "multi"), ("person", "Person in charge", "multi"), ("season", "Season", "multi"), ("po", "PO", "multi"), ("color", "Color", "multi") };
+    List<string> Sel(string k) => k switch { "buyer" => F.Buyer.Select(x => x.ToString()).ToList(), "style" => F.Style, "status" => F.Status, "team" => F.Team.Select(x => x.ToString()).ToList(), "person" => F.Person.Select(x => x.ToString()).ToList(), "season" => F.Season, "po" => F.Po, _ => F.Color };
+    string Field(string k) => char.ToUpper(k[0]) + k[1..];
+    string Mark(string cat, int size) { var c = cats.First(x => x.Key == cat); return $"background:{c.Color};width:{size}px;height:{size}px;" + (c.Crit ? "box-shadow:0 0 0 2px #7f1d1d;" : ""); }
+}
+<div class="d-flex flex-wrap gap-2 align-items-center justify-content-between no-print mb-2">
+    <partial name="_Pager" model="@((Model.Page.Page, Model.Page.PageSize, Model.Page.Total, Model.Page.From, Model.Page.To, Model.Page.Pages))" />
+    <div class="d-flex flex-wrap gap-2 align-items-center position-relative">
+        <a class="btn btn-sm btn-outline-secondary" title="Export to Excel" aria-label="Export" href="/Tna/BoardExport?@Qs("from", "view", "page", "pageSize")">⇪ Export</a>
+        <button type="button" class="btn btn-sm btn-outline-secondary" title="Print" aria-label="Print" onclick="window.print()">⎙ Print</button>
+        <button type="button" class="btn btn-sm @(F.Count > 0 ? "btn-primary" : "btn-outline-secondary")" aria-label="Filter" data-bs-toggle="modal" data-bs-target="#bfModal">⛛ Filter@(F.Count > 0 ? $" ({F.Count})" : "")</button>
+        @if (F.Count > 0) { <a class="btn btn-sm btn-link" href="/Tna/Board?view=@Model.View">Clear</a> }
+        <span class="small text-muted ms-2">Timeline View</span>
+        <select class="form-select form-select-sm" aria-label="Timeline view" style="width:110px" onchange="location.href='/Tna/Board?@Html.Raw(Qs("from", "view"))&view=' + this.value">
+            <option selected="@weekly">Weekly</option><option selected="@(!weekly)">Monthly</option>
+        </select>
+        <button type="button" class="btn btn-sm btn-outline-secondary" aria-label="Legend" title="Legend" id="legendBtn">ⓘ</button>
+        <div class="tb-legend d-none" id="legendPop">
+            @foreach (var c in cats) { <div class="d-flex align-items-center gap-2"><span class="tna-mark" style="@Mark(c.Key, 12)"></span>@c.Label</div> }
+        </div>
+    </div>
+</div>
+
+<div class="tb-wrap">
+    <div class="tb-grid" style="grid-template-columns:240px repeat(@days, @(W)px)">
+        <div class="tb-corner no-print">
+            <a class="btn btn-sm btn-outline-secondary" aria-label="Earlier" href="@Nav(from.AddDays(-step))">‹</a>
+            <a class="btn btn-sm btn-primary" href="@Nav(LineLoom.Controllers.TnaController.BoardHome(Model.View, today))">TODAY</a>
+            <a class="btn btn-sm btn-outline-secondary" aria-label="Later" href="@Nav(from.AddDays(step))">›</a>
+        </div>
+        @foreach (var m in months) { <div class="tb-month" style="grid-column:span @m.N">@(m.N * W > 40 ? m.Label : "")</div> }
+        @for (var i = 0; i < days; i++)
+        {
+            var d = dates[i]; var dow = ((int)d.DayOfWeek + 6) % 7; var isT = d == today;
+            <div class="tb-day @(isT ? "today" : dow >= 5 && weekly ? "wkend" : "")" title="@d.ToString("dd-MM-yyyy")">
+                @if (weekly) { <div style="font-size:9px">@wd[dow]</div>@d.Day } else if (dow == 0 || isT) { <span style="font-size:8px">@d.Day</span> }
+            </div>
+        }
+        @foreach (var o in Model.Page.Items)
+        {
+            var doneN = o.Steps.Count(s => s.Status == StepStatus.Done); var lateN = o.Steps.Count(s => s.Status != StepStatus.Done && s.Target < today);
+            <div class="tb-left">
+                <button type="button" class="btn btn-link btn-sm p-0 text-start" data-order="@o.Id" data-key="@o.Key" title="Open TnA details"><u>@o.Key</u></button>
+                <div class="small text-muted text-truncate" style="font-size:10px">@o.Buyer · @doneN/@o.Steps.Count done@(lateN > 0 ? $" · {lateN} late" : "") · del @(o.Delivery?.ToString("dd-MM-yyyy") ?? "--")</div>
+            </div>
+            <div class="tb-line @(weekly ? "weekly" : "")" style="grid-column:span @days;--w:@(W)px">
+                @if (todayIdx >= 0 && todayIdx < days) { <div class="tb-today" style="left:@(todayIdx * W + W / 2 - 1)px"></div> }
+                @if (o.Delivery is { } del && del.DayNumber - from.DayNumber is var di && di >= 0 && di < days) { <div class="tb-del" title="Delivery @del.ToString("dd-MM-yyyy")" style="left:@(di * W + W / 2 - 1)px"></div> }
+                @for (var k = 0; k < o.Steps.Count; k++)
+                {
+                    var s = o.Steps[k]; var x = s.Pos.DayNumber - from.DayNumber; if (x < 0 || x >= days) { continue; }
+                    var sz = weekly ? 12 : 8; var c = cats.First(z => z.Key == s.Cat);
+                    var tip = $"{s.Name}\n{c.Label}\nTarget {s.Target:dd-MM-yyyy}" + (s.Expected != null ? $" · Expected {s.Expected:dd-MM-yyyy}" : "") + (s.Completed != null ? $" · Completed {s.Completed:dd-MM-yyyy}" : "") + $"\n{s.Team}" + (s.People.Count > 0 ? " · " + string.Join(", ", s.People) : "");
+                    <button type="button" class="tb-mark" aria-label="@s.Name @c.Label" title="@tip" data-order="@o.Id" data-key="@o.Key" data-hl="@s.Id"
+                            style="@Mark(s.Cat, sz)left:@(x * W + (W - sz) / 2)px;top:@((k % 2 == 1 ? 26 : 10) + (weekly ? 0 : 2))px;opacity:@(s.Dim ? ".18" : "1")"></button>
+                }
+            </div>
+        }
+    </div>
+    @if (Model.Page.Total == 0) { <div class="empty">@(F.Count > 0 ? "No orders match these filters." : "No active orders with a TnA. Assign one from TnA Templates.")</div> }
+</div>
+<div class="d-flex flex-wrap gap-3 small text-muted mt-2">
+    @foreach (var c in cats) { <span class="d-inline-flex align-items-center gap-1"><span class="tna-mark" style="@Mark(c.Key, 10)transform:rotate(45deg)"></span>@c.Label</span> }
+    <span class="d-inline-flex align-items-center gap-1"><span style="border-left:2px solid #2563eb;height:12px"></span>Delivery date</span>
+    <span>Click an order or a marker to see and update its steps.</span>
+</div>
+
+<div class="modal fade" id="stepsModal" tabindex="-1"><div class="modal-dialog modal-xl" style="max-width:1200px"><div class="modal-content"><div class="modal-header"><h6 class="modal-title" id="stepsTitle">TnA</h6><button class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div><div class="modal-body" id="stepsBody"></div></div></div></div>
+
+@* ----- filter dialog: categories on the left, values on the right; APPLY reloads the board with the filter in the query string ----- *@
+<div class="modal fade" id="bfModal" tabindex="-1"><div class="modal-dialog" style="max-width:720px"><form class="modal-content" method="get" action="/Tna/Board" id="bfForm">
+    <input type="hidden" name="view" value="@Model.View" />
+    <div class="modal-header"><h6 class="modal-title">Filter</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body d-flex gap-3" style="min-height:320px">
+        <div class="d-flex flex-column gap-1 pe-2" style="width:200px;border-right:1px solid var(--line)">
+            @foreach (var (k, lb, _) in bf) { <button type="button" class="btn btn-sm text-uppercase d-flex justify-content-between @(k == "order" ? "btn-primary" : "btn-light")" style="font-size:12px" data-cat="@k">@lb <span class="pill pill-grey d-none" data-count="@k"></span></button> }
+        </div>
+        <div class="flex-grow-1 d-flex flex-column gap-2" style="max-height:380px;overflow-y:auto">
+            <div data-pane="order"><input class="form-control" name="Order" placeholder="Search for Order Id" value="@F.Order" /></div>
+            <div data-pane="delivery" class="d-none" style="display:flex;gap:8px">
+                <label class="small">From<input type="date" class="form-control" name="DelFrom" value="@F.DelFrom?.ToString("yyyy-MM-dd")" /></label>
+                <label class="small">To<input type="date" class="form-control" name="DelTo" value="@F.DelTo?.ToString("yyyy-MM-dd")" /></label>
+            </div>
+            @foreach (var (k, lb, kind) in bf.Where(b => b.Kind == "multi"))
+            {
+                var sel = Sel(k);
+                <div data-pane="@k" class="d-none" style="display:flex;flex-direction:column;gap:4px">
+                    <input class="form-control form-control-sm" placeholder="Search @lb.ToLower()" data-search />
+                    <label class="small d-flex gap-2 align-items-center"><input type="checkbox" class="form-check-input" data-all /> Select all</label>
+                    @foreach (var (v, l) in Model.Options.GetValueOrDefault(k) ?? new())
+                    {
+                        <label class="small d-flex gap-2 align-items-center" data-opt="@l.ToLower()"><input type="checkbox" class="form-check-input" name="@Field(k)" value="@v" checked="@sel.Contains(v)" />
+                            @if (k == "status") { <span class="tna-mark" style="@Mark(v, 10)"></span> }@l</label>
+                    }
+                    @if ((Model.Options.GetValueOrDefault(k)?.Count ?? 0) == 0) { <div class="small text-muted">No values</div> }
+                </div>
+            }
+        </div>
+    </div>
+    <div class="modal-footer d-flex justify-content-between">
+        <button type="button" class="btn btn-link" id="bfClear">CLEAR ALL</button>
+        <div class="d-flex gap-2"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary">APPLY</button></div>
+    </div>
+</form></div></div>
+@section Scripts {
+<script>
+(() => {
+    // order TnA modal (click an order, or a marker to highlight that step)
+    const m = new bootstrap.Modal(document.getElementById('stepsModal'));
+    const ret = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(ret));
+    document.querySelectorAll('[data-order]').forEach(b => b.addEventListener('click', async () => {
+        document.getElementById('stepsTitle').textContent = 'TnA · ' + b.dataset.key;
+        const body = document.getElementById('stepsBody');
+        body.innerHTML = '<div class="small text-muted">Loading…</div>'; m.show();
+        const r = await fetch(`/Tna/OrderSteps/${b.dataset.order}?ret=${encodeURIComponent(ret)}` + (b.dataset.hl ? `&hl=${b.dataset.hl}` : ''));
+        body.innerHTML = r.ok ? await r.text() : '<div class="text-danger small">Could not load the TnA.</div>';
+        body.querySelector('.tna-hl')?.scrollIntoView({ block: 'center' });
+    }));
+    // legend popover
+    const lp = document.getElementById('legendPop');
+    document.getElementById('legendBtn').addEventListener('click', e => { e.stopPropagation(); lp.classList.toggle('d-none'); });
+    document.addEventListener('click', () => lp.classList.add('d-none'));
+    // filter dialog
+    const form = document.getElementById('bfForm');
+    const show = k => {
+        form.querySelectorAll('[data-cat]').forEach(b => { b.classList.toggle('btn-primary', b.dataset.cat === k); b.classList.toggle('btn-light', b.dataset.cat !== k); });
+        form.querySelectorAll('[data-pane]').forEach(p => p.classList.toggle('d-none', p.dataset.pane !== k));
+    };
+    const counts = () => form.querySelectorAll('[data-count]').forEach(c => {
+        const k = c.dataset.count, pane = form.querySelector(`[data-pane="${k}"]`);
+        const n = k === 'order' ? (pane.querySelector('input').value.trim() ? 1 : 0) : k === 'delivery' ? ([...pane.querySelectorAll('input')].some(i => i.value) ? 1 : 0) : pane.querySelectorAll('input[name]:checked').length;
+        c.textContent = n; c.classList.toggle('d-none', !n);
+    });
+    form.querySelectorAll('[data-cat]').forEach(b => b.addEventListener('click', () => show(b.dataset.cat)));
+    form.querySelectorAll('[data-search]').forEach(s => s.addEventListener('input', () => s.closest('[data-pane]').querySelectorAll('[data-opt]').forEach(o => o.classList.toggle('d-none', !o.dataset.opt.includes(s.value.toLowerCase())))));
+    form.querySelectorAll('[data-all]').forEach(a => a.addEventListener('change', () => { a.closest('[data-pane]').querySelectorAll('[data-opt]:not(.d-none) input').forEach(i => i.checked = a.checked); counts(); }));
+    form.addEventListener('input', counts); form.addEventListener('change', counts);
+    document.getElementById('bfClear').addEventListener('click', () => { form.querySelectorAll('input[name]:not([type=hidden])').forEach(i => i.type === 'checkbox' ? i.checked = false : i.value = ''); form.querySelectorAll('[data-all]').forEach(a => a.checked = false); counts(); });
+    form.addEventListener('submit', () => form.querySelectorAll('input[name]').forEach(i => { if (i.type !== 'checkbox' && !i.value) i.disabled = true; }));   // keep the URL short
+    counts();
+})();
+</script>
+}
