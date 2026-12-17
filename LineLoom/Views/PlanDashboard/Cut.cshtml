@@ -1,0 +1,230 @@
+@model LineLoom.Controllers.PlanDashboardVm
+@using LineLoom.Controllers
+@using LineLoom.Domain
+@using System.Globalization
+@{
+    var book = Model.Region == OrderBookRegion.SL ? "SL" : "MM";
+    var slug = OrderBookRules.Slug(Model.Region);
+    var home = "/CutDashboard/" + slug;
+    ViewData["Title"] = book + " cut plan dashboard";
+    var today = Model.Today;
+    var inv = CultureInfo.InvariantCulture;
+    var name = Model.Factory ?? "All " + book + " factories";
+    string N(int n) => n.ToString("N0", inv);
+    string D(DateOnly? d) => d is { } x && x != default ? x.ToString("dd-MMM", inv) : "–";
+    string Short(int n) => n >= 1000 ? (n / 1000.0).ToString("0.#", inv) + "k" : n.ToString(inv);
+    string LineName(PlanLine l) => Model.Factory == null ? l.Factory + " " + l.Name : l.Name;
+    string CutUrl(PlanLine l) => "/LinePlan/" + slug + "?line=" + l.Id + "&tab=cut";
+    int LineNo(string line) => int.TryParse(System.Text.RegularExpressions.Regex.Match(line, @"\d+").Value, out var n) ? n : int.MaxValue;
+    int ToCut(DashOrder o) => Math.Max(0, o.Row.Qty - o.Row.CutQty);
+    int PoCount(IEnumerable<DashOrder> list) => list.Select(o => o.Row.MiePo?.Trim()).Where(p => !string.IsNullOrEmpty(p)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+    bool FabOk(DashOrder o) => o.Row.Fab?.Trim().StartsWith("ok", StringComparison.OrdinalIgnoreCase) == true;
+    bool Passed(DashOrder o) => o.Dates.Cut != default && o.Dates.Cut < today;
+    bool Soon(DashOrder o, int days) => o.Dates.Cut >= today && o.Dates.Cut < today.AddDays(days);
+
+    // only what still has to be cut
+    var orders = Model.Lines.SelectMany(l => l.Orders).Where(o => ToCut(o) > 0).ToList();
+    var passed = orders.Where(Passed).ToList();
+    var week = orders.Where(o => Soon(o, 7)).ToList();
+    var noFab = orders.Where(o => (Passed(o) || Soon(o, 14)) && !FabOk(o)).ToList();
+
+    var next = Enumerable.Range(0, 14).Select(i => today.AddDays(i)).Select(d => (Date: d, Orders: orders.Where(o => o.Dates.Cut == d).ToList())).ToList();
+    var peak = Math.Max(1, next.Select(x => x.Orders.Sum(ToCut)).Append(passed.Sum(ToCut)).Max());
+    int Height(int pcs) => pcs == 0 ? 0 : Math.Max(3, (int)((long)pcs * 150 / peak));
+
+    // the list below: everything passed, and the next 30 days
+    var days = orders.Where(o => Passed(o) || Soon(o, 30)).GroupBy(o => o.Dates.Cut).OrderBy(g => g.Key).ToList();
+    var beyond = orders.Count - days.Sum(g => g.Count());
+}
+<link rel="stylesheet" href="~/css/cutplan.css" asp-append-version="true" />
+<style>
+    body:has(.cd) .page-hero { display: none; }
+    .cd-top { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: .7rem; }
+    .cd-title { font-size: 1.25rem; font-weight: 800; margin-right: .8rem; }
+    .cd-fac { padding: .38rem 1rem; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: inherit; font-weight: 700; font-size: .85rem; text-decoration: none; }
+    .cd-fac.on { background: #0f766e; border-color: #0f766e; color: #fff; }
+    .cd-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .7rem; margin-bottom: .7rem; }
+    .cd-kpi, .cd-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 4px 14px rgba(15,23,42,.05); }
+    .cd-kpi { padding: .7rem .95rem; border-top: 4px solid var(--c); }
+    .cd-kpi span { display: block; font-size: .7rem; font-weight: 800; text-transform: uppercase; opacity: .6; }
+    .cd-kpi b { display: block; font-size: 1.7rem; font-weight: 800; line-height: 1.15; } .cd-kpi small { opacity: .7; }
+    .cd-card { padding: .85rem 1rem; margin-bottom: .7rem; }
+    .cd-card h6 { font-weight: 800; margin-bottom: .6rem; display: flex; flex-wrap: wrap; gap: .5rem; align-items: baseline; } .cd-card h6 small { font-weight: 600; opacity: .6; }
+    .cd-cols { display: flex; gap: 6px; align-items: stretch; height: 210px; }
+    .cd-col { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 3px; border: 0; background: none; color: inherit; padding: 0; font-size: .72rem; font-weight: 700; border-radius: 8px; }
+    button.cd-col:hover, .cd-col.on { background: rgba(20,184,166,.14); }
+    .cd-col i { display: block; width: min(100%, 30px); background: #0d9488; border-radius: 4px 4px 0 0; }
+    .cd-col.bad i { background: #dc2626; }
+    .cd-col em { font-style: normal; opacity: .65; font-weight: 600; border-top: 1px solid var(--line); width: 100%; text-align: center; padding-top: 3px; line-height: 1.15; min-height: 2.6em; }
+    .cd-lines { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: .8rem; }
+    .cd-line { display: flex; flex-direction: column; gap: .5rem; border: 1px solid var(--line); border-radius: 14px; padding: .75rem .9rem; color: inherit; text-decoration: none; background: var(--surface); box-shadow: 0 3px 10px rgba(15,23,42,.06); }
+    .cd-line:hover { color: inherit; border-color: #0f766e; transform: translateY(-2px); }
+    .cd-line header { display: flex; justify-content: space-between; align-items: center; } .cd-line header b { font-size: 1.05rem; font-weight: 800; }
+    .cd-line header span { background: #e0e7ff; color: #3730a3; border-radius: 999px; padding: .1rem .65rem; font-size: .76rem; font-weight: 800; }
+    .cd-total b { font-size: 1.7rem; font-weight: 800; line-height: 1.1; } .cd-total span { font-size: .8rem; font-weight: 700; opacity: .65; margin-left: .35rem; }
+    .cd-split { display: flex; gap: 2px; height: 10px; border-radius: 8px; overflow: hidden; background: rgba(100,116,139,.18); } .cd-split i { background: var(--c); }
+    .cd-figs { display: grid; grid-template-columns: repeat(3, 1fr); gap: .3rem; text-align: center; }
+    .cd-figs div { border-radius: 9px; padding: .25rem 0; background: rgba(100,116,139,.09); border-top: 3px solid var(--c); }
+    .cd-figs small { display: block; font-size: .64rem; font-weight: 800; text-transform: uppercase; opacity: .6; } .cd-figs b { font-size: .95rem; font-weight: 800; }
+    .cd-figs div.hot { background: #fee2e2; color: #991b1b; }
+    .cd-line footer { display: flex; justify-content: space-between; font-size: .8rem; border-top: 1px dashed var(--line); padding-top: .45rem; }
+    .cd-tools { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; margin-bottom: .6rem; }
+    .cd-tools .form-control { width: 280px; border-radius: 999px; }
+    .cd-btn { border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: inherit; font-weight: 700; font-size: .82rem; padding: .35rem .95rem; }
+    .cd-day { --c: #0f766e; border: 1px solid var(--line); border-left: 5px solid var(--c); border-radius: 12px; background: var(--surface); margin-bottom: .5rem; overflow: hidden; }
+    .cd-day.bad { --c: #dc2626; }
+    .cd-day[hidden] { display: none; }
+    .cd-day > summary { display: flex; flex-wrap: wrap; gap: 1.2rem; align-items: center; padding: .6rem .9rem; cursor: pointer; font-size: .84rem; }
+    .cd-day > summary b { min-width: 210px; font-size: .98rem; font-weight: 800; } .cd-day > summary em { font-style: normal; font-weight: 800; color: var(--c); margin-left: auto; }
+    @@media (max-width: 1200px) { .cd-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @@media (max-width: 700px) { .cd-kpis { grid-template-columns: 1fr 1fr; } }
+</style>
+
+<div class="cd">
+    <div class="cd-top">
+        <span class="cd-title">✂️ @book Cut Plan Dashboard</span>
+        @foreach (var f in Model.Factories) { <a class="cd-fac @(f == Model.Factory ? "on" : "")" href="@(home)?factory=@Uri.EscapeDataString(f)">@f</a> }
+        <a class="cd-fac @(Model.Factory == null ? "on" : "")" href="@(home)?factory=all">All factories</a>
+        <span class="flex-grow-1"></span>
+        <a class="btn btn-sm btn-outline-secondary" href="/LinePlan/@slug">Open line plan ›</a>
+    </div>
+
+    @if (Model.Lines.Count == 0)
+    {
+        <div class="alert alert-info">No lines in the @book plan yet.</div>
+    }
+    else
+    {
+        @* coordination of the factories whose cutting is done elsewhere (for the GM) *@
+        @foreach (var other in Model.Lines.Select(l => l.Line).Where(l => CutFlow.CutAt(l) != null).GroupBy(l => l.Factory))
+        {
+            var items = CutFlow.Items(other, Model.Holidays, today).Where(i => i.FeedLeft > 0).ToList();
+            var nextDay = CutFlow.NextWorkDay(today, Model.Holidays);
+            var shortPcs = items.Where(i => i.Feed <= nextDay).Sum(i => i.ReceiveLeft);
+            <a class="cd-card d-flex flex-wrap gap-3 align-items-center text-decoration-none text-reset" href="@CutUrl(other.OrderBy(l => LineNo(l.Name)).First())">
+                <b>✂️ @other.Key · cut at @CutFlow.CutAt(other.First())</b>
+                <span>Cut late <b class="text-danger">@N(items.Where(i => i.CutLate(today)).Sum(i => i.CutLeft))</b></span>
+                <span>Dispatch late <b class="text-danger">@N(items.Where(i => i.SendLate(today)).Sum(i => i.SendLeft))</b></span>
+                <span>Receipt late <b class="text-danger">@N(items.Where(i => i.ReceiveLate(today)).Sum(i => i.ReceiveLeft))</b></span>
+                <span>Feeding late <b class="text-danger">@N(items.Where(i => i.FeedLate(today)).Sum(i => i.FeedLeft))</b></span>
+                <span>Buffer short <b class="text-danger">@N(shortPcs)</b></span>
+                <span class="ms-auto fw-bold">Open tracker ›</span>
+            </a>
+        }
+
+        <div class="cd-kpis">
+            <div class="cd-kpi" style="--c:#4f46e5"><span>PO count</span><b>@N(PoCount(orders))</b><small>with pieces to cut</small></div>
+            <div class="cd-kpi" style="--c:#0f766e"><span>Pieces to cut</span><b>@N(orders.Sum(ToCut))</b><small>@Model.Lines.Count lines</small></div>
+            <div class="cd-kpi" style="--c:#dc2626"><span>Cut date passed</span><b>@N(PoCount(passed)) PO</b><small>@N(passed.Sum(ToCut)) pcs still to cut</small></div>
+            <div class="cd-kpi" style="--c:#2563eb"><span>Next 7 days</span><b>@N(PoCount(week)) PO</b><small>@N(week.Sum(ToCut)) pcs to cut</small></div>
+            <div class="cd-kpi" style="--c:#d97706"><span>Fabric not OK</span><b>@N(PoCount(noFab)) PO</b><small>passed or in 14 days</small></div>
+        </div>
+
+        <div class="cd-card">
+                <h6>Pieces to cut, next 14 days <small>@name · click a bar to see its POs</small></h6>
+                <div class="cd-cols">
+                    @if (passed.Count > 0)
+                    {
+                        <button type="button" class="cd-col bad" data-day="passed" title="Cut date passed: @N(PoCount(passed)) PO, @N(passed.Sum(ToCut)) pcs">
+                            <span>@Short(passed.Sum(ToCut))</span><i style="height:@(Height(passed.Sum(ToCut)))px"></i><em>Passed</em>
+                        </button>
+                    }
+                    @foreach (var x in next)
+                    {
+                        var pcs = x.Orders.Sum(ToCut);
+                        <button type="button" class="cd-col" data-day="@x.Date.ToString("yyyy-MM-dd")" title="@x.Date.ToString("dddd dd MMM", inv): @N(PoCount(x.Orders)) PO, @N(pcs) pcs">
+                            <span>@(pcs == 0 ? "" : Short(pcs))</span><i style="height:@(Height(pcs))px"></i><em>@x.Date.Day<br />@x.Date.ToString("ddd", inv)</em>
+                        </button>
+                    }
+                </div>
+            </div>
+        <div class="cd-card">
+            <h6>Line wise <small>click a line to open its Cut Plan</small></h6>
+            <div class="cd-lines">
+                @foreach (var l in Model.Lines.OrderBy(l => l.Line.Factory).ThenBy(l => LineNo(l.Line.Name)).ThenBy(l => l.Line.Name))
+                {
+                    var mine = l.Orders.Where(o => ToCut(o) > 0).ToList();
+                    var total = mine.Sum(ToCut);
+                    var late = mine.Where(Passed).Sum(ToCut);
+                    var soon = mine.Where(o => Soon(o, 7)).Sum(ToCut);
+                    var nextCut = mine.Where(o => o.Dates.Cut >= today).Select(o => (DateOnly?)o.Dates.Cut).Min();
+                    <a class="cd-line" href="@CutUrl(l.Line)">
+                        <header><b>@LineName(l.Line)</b><span>@PoCount(mine) PO</span></header>
+                        <div class="cd-total"><b>@N(total)</b><span>pcs to cut</span></div>
+                        <div class="cd-split">
+                            @if (late > 0) { <i style="--c:#dc2626;flex:@late.ToString(inv)"></i> }
+                            @if (soon > 0) { <i style="--c:#2563eb;flex:@soon.ToString(inv)"></i> }
+                            @if (total - late - soon > 0) { <i style="--c:#94a3b8;flex:@((total - late - soon).ToString(inv))"></i> }
+                        </div>
+                        <div class="cd-figs">
+                            <div class="@(late > 0 ? "hot" : "")" style="--c:#dc2626" title="Cut date passed, not cut yet"><small>Late</small><b>@N(late)</b></div>
+                            <div style="--c:#2563eb" title="To cut from today, 7 days"><small>7 days</small><b>@N(soon)</b></div>
+                            <div style="--c:#94a3b8"><small>Later</small><b>@N(total - late - soon)</b></div>
+                        </div>
+                        <footer><span>Next cut <b>@D(nextCut)</b></span><span>Open ›</span></footer>
+                    </a>
+                }
+            </div>
+        </div>
+
+        <div class="cd-card">
+            <h6>Date wise PO details <small>cut date passed and the next 30 days@(beyond > 0 ? " · " + N(beyond) + " later orders are on each line's Cut Plan" : "")</small></h6>
+            <div class="cd-tools">
+                <input type="search" id="cdFind" class="form-control form-control-sm" placeholder="Search PO, model, colour, line…" aria-label="Search the cut plan" />
+                <button type="button" class="cd-btn" id="cdClear" hidden>✕ Show all dates</button>
+                <span class="flex-grow-1"></span>
+                <button type="button" class="cd-btn" id="cdAll">Open all</button>
+            </div>
+            @if (days.Count == 0) { <div class="text-muted">Nothing to cut in the next 30 days.</div> }
+            @foreach (var day in days)
+            {
+                var date = day.Key;
+                var away = date.DayNumber - today.DayNumber;
+                <details class="cd-day @(away < 0 ? "bad" : "")" data-date="@date.ToString("yyyy-MM-dd")" data-passed="@(away < 0 ? "1" : "")" open="@(away == 0)">
+                    <summary>
+                        <b>@date.ToString("dd MMM yyyy, dddd", inv)</b>
+                        <span>PO count <strong>@PoCount(day)</strong></span>
+                        <span>To cut <strong>@N(day.Sum(ToCut))</strong> pcs</span>
+                        <em>@(away == 0 ? "Today" : away == 1 ? "Tomorrow" : away > 1 ? "In " + away + " days" : -away + (away == -1 ? " day" : " days") + " late")</em>
+                    </summary>
+                    <div class="po-grid">
+                        @foreach (var o in day.OrderBy(o => o.Line.Factory).ThenBy(o => LineNo(o.Line.Name)).ThenBy(o => o.Line.Name))
+                        {
+                            <partial name="_CutPo" model="new CutPo(o.Row, o.Dates, LineName(o.Line), CutUrl(o.Line))" />
+                        }
+                    </div>
+                </details>
+            }
+        </div>
+    }
+</div>
+
+@section Scripts {
+<script>
+(() => {
+    const days = [...document.querySelectorAll('.cd-day')], find = document.getElementById('cdFind');
+    if (!find) return;
+    const bars = document.querySelectorAll('button.cd-col'), clear = document.getElementById('cdClear'), all = document.getElementById('cdAll');
+    let pick = '';
+    const filter = () => {
+        const q = find.value.trim().toLowerCase();
+        days.forEach(day => {
+            let hits = 0;
+            day.querySelectorAll('.po').forEach(tr => { tr.hidden = !!q && !tr.textContent.toLowerCase().includes(q); if (!tr.hidden) hits++; });
+            day.hidden = (pick && (pick === 'passed' ? !day.dataset.passed : day.dataset.date !== pick)) || hits === 0;
+            if ((q || pick) && !day.hidden) day.open = true;
+        });
+        bars.forEach(b => b.classList.toggle('on', b.dataset.day === pick));
+        clear.hidden = !pick;
+    };
+    bars.forEach(b => b.addEventListener('click', () => {
+        pick = pick === b.dataset.day ? '' : b.dataset.day;
+        filter();
+        if (pick) find.closest('.cd-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+    clear.addEventListener('click', () => { pick = ''; filter(); });
+    find.addEventListener('input', filter);
+    all.addEventListener('click', () => { const open = all.textContent.trim().startsWith('Open'); days.forEach(d => d.open = open); all.textContent = open ? 'Close all' : 'Open all'; });
+})();
+</script>
+}

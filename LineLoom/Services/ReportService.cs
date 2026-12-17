@@ -39,8 +39,10 @@ public class ReportService
             case "OTL Specific TnA Status Report":
                 return f.Order is null ? new ReportResult(Array.Empty<string>(), new(), "Choose an order to see its TnA status.") : await TnaStatusAsync(f, f.Order);
             default: return new ReportResult(Array.Empty<string>(), new(), "Unknown report.");
+               
         }
     }
+
 
     private async Task<Dictionary<(Guid Order, Guid Product), decimal>> SmvAsync(IEnumerable<Guid> orderIds)
     {

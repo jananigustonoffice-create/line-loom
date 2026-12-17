@@ -141,7 +141,7 @@ public static class OrderBookRules
 }
 
 /// <summary>What a master row describes.</summary>
-public enum ObMasterKind { Model, Category, MainCategory, Factory, Location, Segment }
+public enum ObMasterKind { Model, Category, MainCategory, Factory, Location, Segment, Cust, Prio, Ct, Specification, Color, FabricQul, Fab, SewingTrims, Zip, Thread, PackingTrims, PlanColumn }
 
 /// <summary>
 /// One master for both order books (SL and International): models with their SMV / quality / category, categories with their
@@ -171,5 +171,7 @@ public class OrderBookMaster : Entity
     /// <summary>Factory: place / full name, e.g. CON = AVISSAWELLA.</summary>
     [MaxLength(120)] public string? Place { get; set; }
     [MaxLength(200)] public string? Notes { get; set; }
+    /// <summary>Plan Column: the formula that fills it (see <see cref="PlanFormula"/>); empty for a typed column.</summary>
+    [MaxLength(300)] public string? Formula { get; set; }
     public bool Active { get; set; } = true;
 }

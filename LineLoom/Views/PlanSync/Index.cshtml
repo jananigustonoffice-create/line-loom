@@ -1,0 +1,23 @@
+@model LineLoom.Services.PlanSyncState
+@{ ViewData["Title"] = "Excel sync"; var last = Model.Last; }
+<div class="container py-3" style="max-width:980px">
+    <h4>Production plan Excel sync</h4>
+    <p class="text-muted mb-2">
+        Folder: <code>@ViewBag.Path</code><br />
+        Checks every @ViewBag.Minutes minutes. @((bool)ViewBag.Enabled ? "The timer is on." : "The timer is off (PlanSync:Enabled).")
+        @((bool)ViewBag.Apply ? "Changes are saved automatically." : "Preview mode: changes are listed but not saved (PlanSync:Apply).")
+        @if (Model.Next != null) { <text> Next check about @Model.Next.Value.ToString("HH:mm").</text> }
+    </p>
+    <div class="d-flex gap-2 mb-3">
+        <form method="post" action="/PlanSync/Run?apply=false"><button class="btn btn-outline-secondary btn-sm">Check now (preview only)</button></form>
+        <form method="post" action="/PlanSync/Run?apply=true" onsubmit="return confirm('Add, change and delete orders of the line plan to match Excel now?')"><button class="btn btn-primary btn-sm">Sync now and save</button></form>
+    </div>
+    @if (last == null) { <div class="alert alert-light border">No check has found anything yet.</div> }
+    else
+    {
+        <div class="card"><div class="card-body">
+            <b>@last.At.ToString("dd MMM yyyy HH:mm:ss")</b> · @last.Summary
+            <ul class="mt-2 mb-0 small">@foreach (var n in last.Notes) { <li>@n</li> }</ul>
+        </div></div>
+    }
+</div>

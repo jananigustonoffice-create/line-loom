@@ -1,0 +1,537 @@
+@model LineLoom.Controllers.LinePlanVm
+@using LineLoom.Domain
+@using System.Globalization
+@{
+    var line = Model.Line!;
+    var today = DateOnly.FromDateTime(DateTime.Today);
+    var inv = CultureInfo.InvariantCulture;
+    var factory = line.Factory;
+    var cutAt = CutFlow.CutAt(line);
+    var transfer = cutAt != null;
+    var transferFactories = Model.Lines.Select(l => l.Factory).Where(f => !string.IsNullOrWhiteSpace(f)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+    var transferLines = Model.Lines.Select(l => (l.Factory, l.Name)).ToList();
+    var showTransfer = true; // the dispatch and receipt columns are always on the grid: any factory may need to send bundles
+    var lines = Model.Lines.Where(l => l.Factory == factory).ToList();
+    var items = CutFlow.Items(lines, Model.Holidays, today);
+    var open = items.Where(i => i.FeedLeft > 0).ToList();
+    var next = CutFlow.NextWorkDay(today, Model.Holidays);
+    string D(DateOnly d) => d == default ? "–" : d.ToString("dd MMM", inv);
+    string N(int n) => n.ToString("N0", inv);
+    int LineNo(string name) => int.TryParse(System.Text.RegularExpressions.Regex.Match(name, @"\d+").Value, out var n) ? n : int.MaxValue;
+
+    // the figures of the daily follow-up
+    var late = open.Where(i => i.Late(today)).ToList();
+    var soon = open.Where(i => i.CutLeft > 0 && i.CutBy <= next && (!i.FabricOk || !i.Row.MarkerReady)).ToList();
+    var target = items.Where(i => i.CutBy <= today).ToList();
+    var targetPcs = target.Sum(i => i.Row.Qty);
+    var actualPcs = targetPcs - target.Sum(i => i.CutLeft);
+    var toSend = open.Where(i => i.SendLeft > 0 && i.SendBy <= today).ToList();
+    var toReceive = open.Where(i => (transfer ? i.ReceiveLeft : i.CutLeft) > 0 && i.Feed <= next).ToList();
+
+    // cutting load: overdue first, then what each of the next working days must finish
+    var days = new List<(DateOnly Day, int Pcs)>();
+    for (var d = CutFlow.IsOff(today, Model.Holidays) ? next : today; days.Count < 8; d = CutFlow.NextWorkDay(d, Model.Holidays))
+    {
+        days.Add((d, open.Where(i => i.CutBy == d).Sum(i => i.CutLeft)));
+    }
+    var backlog = open.Where(i => i.CutBy < today).Sum(i => i.CutLeft);
+
+    // previous working day's achievement, and today's so far
+    var previous = CutFlow.PreviousWorkDay(today, Model.Holidays);
+    (int Cut, int Sent, int Received, int Fed) Done(DateOnly day)
+    {
+        var h = Model.CutHistory.Where(x => x.Date == day).ToList();
+        return (h.Sum(x => x.Cut), h.Sum(x => x.Sent), h.Sum(x => x.Received), h.Sum(x => x.Fed));
+    }
+    var was = Done(previous);
+    var now = Done(today);
+
+    // one working day of verified cut panels: what each line feeds by the next working day, and how much of it is there
+    var buffer = lines.OrderBy(l => LineNo(l.Name)).ThenBy(l => l.Name).Select(l =>
+    {
+        var due = open.Where(i => i.Line.Id == l.Id && i.Feed <= next).ToList();
+        return (l.Name, Need: due.Sum(i => i.FeedLeft), Short: due.Sum(i => transfer ? i.ReceiveLeft : i.CutLeft));
+    }).ToList();
+
+    // the report to send: shortages and delays
+    var problems = open.Select(i => (Item: i, List: CutFlow.Problems(i, today, next))).Where(x => x.List.Count > 0).ToList();
+    var report = new System.Text.StringBuilder()
+        .AppendLine($"{factory} cutting and feeding exceptions - {today:dd MMM yyyy}")
+        .AppendLine($"Orders with a problem: {problems.Count}. Not ready for feeding by {next:dd MMM}: {N(buffer.Sum(b => b.Short))} pcs.")
+        .AppendLine($"{previous:dd MMM}: cut {N(was.Cut)}, sent {N(was.Sent)}, received {N(was.Received)}, fed {N(was.Fed)} pcs.")
+        .AppendLine();
+    foreach (var x in problems)
+        report.AppendLine($"Line {x.Item.Line.Name}, PO {x.Item.Row.MiePo}, style {x.Item.Row.Model}: {string.Join("; ", x.List)} (feed {x.Item.Feed:dd MMM}" + (x.Item.Row.RecoveryDate is { } rec ? $", recovery {rec:dd MMM}" : "") + ")" + (string.IsNullOrEmpty(x.Item.Row.CutRemark) ? "" : " - " + x.Item.Row.CutRemark));
+
+    var saved = items.Where(i => i.Row.UpdatedAt != null).OrderByDescending(i => i.Row.UpdatedAt).Select(i => i.Row).FirstOrDefault();
+    var notReady = open.Count(i => i.CutLeft > 0 && i.CutBy <= next && (!i.FabricOk || !i.Row.MarkerReady));
+}
+<style>
+    .ct-head { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; justify-content: space-between; margin-bottom: .7rem; }
+    .ct-head b { font-size: 1.15rem; font-weight: 800; } .ct-head span { margin-left: .8rem; font-size: .8rem; opacity: .7; }
+    .ct-head em { font-style: normal; font-weight: 800; font-size: .8rem; border-radius: 999px; padding: .2rem .8rem; } .ct-head em.bad { background: #fee2e2; color: #991b1b; } .ct-head em.good { background: #dcfce7; color: #166534; }
+    .ct-tabs { display: flex; gap: .3rem; border-bottom: 2px solid var(--line); margin-bottom: .8rem; overflow-x: auto; overflow-y: hidden; }
+    .ct-tabs button { border: 0; background: none; color: inherit; font-weight: 700; font-size: .88rem; padding: .5rem 1rem; border-bottom: 3px solid transparent; margin-bottom: -2px; white-space: nowrap; opacity: .7; }
+    .ct-tabs button.on { opacity: 1; border-bottom-color: #0f766e; color: #0f766e; } .ct-tabs button small { background: rgba(100,116,139,.15); border-radius: 999px; padding: 0 .45rem; margin-left: .2rem; }
+    .ct-pane[hidden] { display: none; }
+    .ct-box { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: .7rem .9rem; margin-bottom: .7rem; }
+    .ct-h { font-weight: 800; margin: 0 0 .6rem; }
+    .ct-box textarea { width: 100%; font-size: .78rem; margin: .5rem 0; }
+    .ct-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: .8rem; margin-bottom: .8rem; }
+    .ct-chart { border: 1px solid var(--line); border-radius: 12px; padding: .6rem .8rem; } .ct-chart > b { display: block; font-size: .82rem; margin-bottom: .4rem; } .ct-chart small { display: block; margin-top: .4rem; font-size: .7rem; } .ct-chart u { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin: 0 .25rem 0 .6rem; }
+    .ct-bars { display: flex; align-items: center; gap: .5rem; font-size: .74rem; margin-bottom: .25rem; } .ct-bars > span { width: 34px; font-weight: 700; } .ct-bars > div { flex: 1; } .ct-bars i { display: block; height: 7px; border-radius: 4px; margin: 1px 0; min-width: 2px; }
+    .ct-cols { display: flex; gap: .4rem; align-items: flex-end; height: 130px; } .ct-cols > div { flex: 1; text-align: center; } .ct-colbars { display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: 100px; } .ct-colbars i { display: block; width: 9px; border-radius: 3px 3px 0 0; min-height: 2px; }
+    .ct-banner { display: flex; flex-wrap: wrap; gap: .5rem 1.4rem; align-items: center; color: #fff; background: linear-gradient(120deg, #0f766e, #4f46e5); border-radius: 16px; padding: .7rem 1.1rem; margin-bottom: .7rem; }
+    .ct-banner b { font-size: 1.05rem; font-weight: 800; } .ct-banner span { font-size: .78rem; font-weight: 700; background: rgba(255,255,255,.18); border-radius: 999px; padding: .15rem .75rem; }
+    .ct-follow { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: .6rem; margin-bottom: .7rem; }
+    .ct-step { display: flex; flex-direction: column; text-align: left; border: 1px solid var(--line); border-top: 4px solid var(--c); border-radius: 14px; background: var(--surface); color: inherit; padding: .5rem .75rem; text-decoration: none; }
+    .ct-step:hover { color: inherit; transform: translateY(-2px); border-color: var(--c); } .ct-step.on { outline: 3px solid var(--c); }
+    .ct-step small { font-size: .7rem; font-weight: 800; color: var(--c); } .ct-step strong { font-size: .78rem; line-height: 1.25; } .ct-step b { font-size: 1.35rem; font-weight: 800; margin-top: auto; } .ct-step span { font-size: .72rem; opacity: .7; }
+    .ct-load { display: flex; flex-wrap: wrap; gap: .45rem; align-items: stretch; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: .6rem .8rem; margin-bottom: .7rem; }
+    .ct-load > label { font-size: .72rem; font-weight: 800; margin-right: .4rem; } .ct-load > label input { display: block; width: 150px; margin-top: .2rem; }
+    .ct-load div { flex: 1 0 80px; text-align: center; border-radius: 10px; background: rgba(100,116,139,.09); padding: .25rem .3rem; }
+    .ct-load div small { display: block; font-size: .68rem; font-weight: 800; opacity: .6; } .ct-load div b { font-size: .98rem; font-weight: 800; }
+    .ct-load div.over { background: #fee2e2; color: #991b1b; } .ct-load div.fit { background: #dcfce7; color: #166534; }
+    .ct-rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: .5rem; margin-bottom: .7rem; }
+    .ct-rules div { border: 1px solid var(--line); border-left: 4px solid #16a34a; border-radius: 10px; background: var(--surface); padding: .35rem .7rem; font-size: .76rem; }
+    .ct-rules div.bad { border-left-color: #dc2626; } .ct-rules b { display: block; font-size: .8rem; } .ct-rules span { display: block; opacity: .7; } .ct-rules em { font-style: normal; font-weight: 800; color: #16a34a; } .ct-rules div.bad em { color: #dc2626; }
+    .ct-line2 { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: .5rem .8rem; margin-bottom: .7rem; font-size: .8rem; }
+    .ct-line2 > b { margin-right: .4rem; } .ct-line2 span { border-radius: 999px; padding: .12rem .75rem; font-weight: 700; background: rgba(100,116,139,.1); }
+    .ct-line2 span.ok { background: #dcfce7; color: #166534; } .ct-line2 span.bad { background: #fee2e2; color: #991b1b; }
+    .ct-report { margin-bottom: .7rem; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: .5rem .8rem; } .ct-report summary { cursor: pointer; font-weight: 800; font-size: .85rem; }
+    .ct-report textarea { width: 100%; font-size: .78rem; margin: .5rem 0; }
+    .ct-tools { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: .55rem; }
+    .ct-chip { border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: inherit; font-weight: 700; font-size: .8rem; padding: .28rem .85rem; }
+    .ct-chip.on { background: #0f766e; border-color: #0f766e; color: #fff; }
+    .ct-tools .form-control { width: 220px; border-radius: 999px; }
+    .ct-wrap { overflow: auto; max-height: max(420px, calc(100vh - 230px)); border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+    .ct-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: .82rem; white-space: nowrap; }
+    .ct-table th { position: sticky; top: 0; z-index: 2; background: #1e293b; color: #fff; font-size: .7rem; font-weight: 800; padding: .5rem .45rem; text-align: left; }
+    .ct-table th.g-date { background: #0f766e; } .ct-table th.g-qty { background: #3730a3; }
+    .ct-table td { padding: .38rem .45rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
+    .ct-table tbody tr:hover td { background: rgba(20,184,166,.08); }
+    .ct-table tr[hidden] { display: none; }
+    .ct-table td small { display: block; font-size: .68rem; opacity: .6; }
+    .ct-d { display: inline-block; min-width: 62px; text-align: center; border-radius: 8px; padding: .12rem .4rem; font-weight: 700; background: rgba(100,116,139,.12); }
+    .ct-d.ok { background: #dcfce7; color: #166534; } .ct-d.late { background: #dc2626; color: #fff; } .ct-d.now { background: #f59e0b; color: #1f2937; }
+    .ct-table input.form-control { font-size: .82rem; height: 30px; padding: .1rem .35rem; border-radius: 8px; }
+    .ct-table input.q { width: 70px; text-align: right; } .ct-table input.dt { width: 128px; } .ct-table input.tx { width: 110px; } .ct-table input.rm { width: 190px; }
+    .ct-table input.full { background: #dcfce7; color: #166534; border-color: #86efac; }
+    .ct-table tr.dirty td:first-child { box-shadow: inset 4px 0 0 #4f46e5; }
+    .ct-tag { display: inline-block; border-radius: 999px; padding: .12rem .65rem; font-size: .72rem; font-weight: 800; background: #f1f5f9; color: #475569; }
+    .ct-tag.bad { background: #fee2e2; color: #991b1b; } .ct-tag.warn { background: #fef3c7; color: #92400e; } .ct-tag.good { background: #dcfce7; color: #166534; }
+    .ct-save { display: flex; gap: .6rem; align-items: center; justify-content: flex-end; margin-top: .6rem; }
+</style>
+
+<div class="ct-head">
+    <div><b>✂️ @factory cutting tracker</b><span>@(transfer ? "Cut at " + cutAt + " · " : "")cut @CutFlow.CutDaysBefore@(transfer ? $", send {CutFlow.SendDaysBefore}, receive {CutFlow.ReceiveDaysBefore}" : "") working days before feeding</span></div>
+    @if (late.Count > 0) { <em class="bad">⚠ @late.Count order(s) late · @N(late.Sum(i => i.FeedLeft)) pcs</em> } else { <em class="good">✓ Nothing late</em> }
+</div>
+
+<div class="ct-follow">
+    <button type="button" class="ct-step" data-view="late" style="--c:#dc2626"><small>8.00 AM</small><strong>Outstanding balances</strong><b>@late.Count order(s)</b><span>@N(late.Sum(i => i.FeedLeft)) pcs behind a deadline</span></button>
+    <button type="button" class="ct-step" data-view="ready" style="--c:#d97706"><small>10.00 AM</small><strong>Fabric and marker readiness</strong><b>@soon.Count order(s)</b><span>to cut by @D(next), not ready</span></button>
+    <button type="button" class="ct-step" data-view="cut" style="--c:#4f46e5"><small>12.00 NOON</small><strong>Cutting target vs actual</strong><b>@(targetPcs == 0 ? 100 : (int)Math.Floor(actualPcs * 100.0 / targetPcs))%</b><span>@N(actualPcs) of @N(targetPcs) pcs due by today</span></button>
+    @if (transfer)
+    {
+        <button type="button" class="ct-step" data-view="send" style="--c:#7c3aed"><small>3.00 PM</small><strong>Dispatch confirmation</strong><b>@N(toSend.Sum(i => i.SendLeft))</b><span>pcs due to be sent, @toSend.Count order(s)</span></button>
+    }
+    <button type="button" class="ct-step" data-view="receive" style="--c:#0f766e"><small>4.30 PM</small><strong>@(transfer ? "Receipt and next day's feeding" : "Next day's feeding readiness")</strong><b>@N(toReceive.Sum(i => transfer ? i.ReceiveLeft : i.CutLeft))</b><span>pcs to feed by @D(next) not @(transfer ? "received" : "cut")</span></button>
+    <a class="ct-step" style="--c:#16a34a" href="/CutPlan/Excel?lineId=@line.Id" download><small>5.00 PM</small><strong>Tracker and exception report</strong><b>⬇ Excel</b><span>Tracker and Exceptions sheets</span></a>
+</div>
+
+<script>
+    // the tabs work as soon as they are on the screen, whatever the rest of the page is still doing
+    window.ctShow = name => {
+        document.querySelectorAll('.ct-tabs button').forEach(t => t.classList.toggle('on', t.dataset.pane === name));
+        document.querySelectorAll('.ct-pane').forEach(x => { x.hidden = x.dataset.pane !== name; });
+    };
+</script>
+<div class="ct-tabs" role="tablist">
+    <button type="button" class="on" data-pane="orders" onclick="ctShow('orders')">📋 Orders <small>@open.Count</small></button>
+    <button type="button" data-pane="days" onclick="ctShow('days')">🧭 Lines and days</button>
+    <button type="button" data-pane="materials" onclick="ctShow('materials')">🧵 Materials</button>
+    <button type="button" data-pane="who" onclick="ctShow('who')">👥 Who does what</button>
+    <button type="button" data-pane="print" onclick="ctShow('print')">🖨 Print list</button>
+    <button type="button" data-pane="report" onclick="ctShow('report')">📣 Delay report <small>@problems.Count</small></button>
+</div>
+
+<section class="ct-pane" data-pane="orders">
+<div class="ct-tools">
+    <button type="button" class="ct-chip on" data-line="">All lines</button>
+    @foreach (var l in lines.OrderBy(l => LineNo(l.Name)).ThenBy(l => l.Name))
+    {
+        <button type="button" class="ct-chip" data-line="@l.Id">@l.Name</button>
+    }
+    <input type="search" id="ctFind" class="form-control form-control-sm" placeholder="Search PO or style…" aria-label="Search the tracker" />
+    <label class="small fw-bold"><input type="checkbox" id="ctFed" /> Show fed orders (@(items.Count - open.Count))</label>
+    <span class="flex-grow-1"></span>
+    @if (Model.CanEdit)
+    {
+        <form method="post" action="/CutPlan/Upload?lineId=@line.Id" enctype="multipart/form-data" class="d-flex gap-2 align-items-center">
+            @Html.AntiForgeryToken()
+            <input type="file" name="file" accept=".xlsx" class="form-control form-control-sm" aria-label="Cutting schedule Excel file" title="Sets the feed dates from your cutting schedule" required />
+            <button class="btn btn-sm btn-outline-primary">⬆ Upload schedule</button>
+        </form>
+    }
+</div>
+
+@if (items.Count == 0)
+{
+    <div class="alert alert-info">No open orders in @factory.</div>
+}
+else
+{
+    <form method="post" action="/CutPlan/Save" id="ctForm">
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="lineId" value="@line.Id" />
+        <div class="ct-wrap">
+            <table class="ct-table">
+                <thead><tr>
+                    <th>Line</th><th>PO</th><th>Style</th><th>Open pcs</th><th class="g-date">Plan cut</th><th class="g-date">Cut by</th>
+                    @if (showTransfer) { <th class="g-date">Send by</th> <th class="g-date">Receive by</th> }
+                    <th class="g-date">Feed</th><th class="g-qty">Cut total</th>
+                    @if (showTransfer) { <th class="g-qty">Sent total</th> <th class="g-qty">Received total</th> }
+                    <th class="g-qty">Fed total</th><th class="g-date">Cut complete</th>
+                    @if (showTransfer) { <th class="g-date">Dispatch date</th> <th class="g-date">Receipt date</th> }
+                    <th>Fabric</th><th>Marker</th><th>Next action</th>
+                    @if (showTransfer) { <th>Transfer ref.</th> <th>Transfer factory</th> <th>Transfer line</th> }
+                    <th>Recovery date</th><th>Owner and remarks</th><th>Owner</th><th class="g-date">Original feed</th><th>Count check</th><th>Cut delay days</th>
+                    @if (showTransfer) { <th>Dispatch delay days</th> <th>Receipt delay days</th> }
+                </tr></thead>
+                <tbody>
+                    @foreach (var i in items)
+                    {
+                        var r = i.Row;
+                        var key = "rows[" + r.Id + "].";
+                        var action = i.NextAction(today);
+                        var tone = action is "Check quantities" or "Check feed now" or "Cut overdue" ? "bad" : action is "Fed" or "Ready to feed" ? "good" : action is "Cut pending" ? "" : "warn";
+                        var views = (i.FeedLeft > 0 && i.Late(today) ? "late " : "") + (i.CutLeft > 0 && i.CutBy <= next && (!i.FabricOk || !r.MarkerReady) ? "ready " : "")
+                            + (i.CutBy <= today ? "cut " : "") + (i.SendLeft > 0 && i.SendBy <= today ? "send " : "") + ((transfer ? i.ReceiveLeft : i.CutLeft) > 0 && i.Feed <= next ? "receive" : "");
+                        string Pill(DateOnly due, int left) => left == 0 ? "ok" : due < today ? "late" : due == today ? "now" : "";
+                        <tr data-line="@i.Line.Id" data-views="@views" data-fed="@(i.FeedLeft == 0 ? "1" : "")">
+                            <td><b>@i.Line.Name</b></td>
+                            <td><b>@r.MiePo</b></td>
+                            <td>@r.Model<small>@r.Color</small></td>
+                            <td><b>@N(i.FeedLeft)</b><small>of @N(r.Qty)</small></td>
+                            <td>@D(i.Dates.Cut)</td>
+                            <td><span class="ct-d @Pill(i.CutBy, i.CutLeft)">@D(i.CutBy)</span></td>
+                            @if (showTransfer)
+                            {
+                                <td><span class="ct-d @Pill(i.SendBy, i.SendLeft)">@D(i.SendBy)</span></td>
+                                <td><span class="ct-d @Pill(i.ReceiveBy, i.ReceiveLeft)">@D(i.ReceiveBy)</span></td>
+                            }
+                            <td>
+                                <input type="date" class="form-control dt" name="@(key)Feed" value="@i.Feed.ToString("yyyy-MM-dd")" aria-label="Feed date" disabled="@(!Model.CanEdit)" />
+                                <input type="hidden" name="@(key)FeedWas" value="@i.Feed.ToString("yyyy-MM-dd")" />
+                                @if (r.FeedDate != null && r.FeedDate != i.Dates.Input) { <small title="Empty the date to follow the line plan again">plan says @D(i.Dates.Input)</small> }
+                            </td>
+                            <td><input type="number" min="0" class="form-control q @(i.CutLeft == 0 ? "full" : "")" name="@(key)CutQty" value="@r.CutQty" aria-label="Cut pieces" disabled="@(!Model.CanEdit)" /></td>
+                            @if (showTransfer)
+                            {
+                                <td><input type="number" min="0" class="form-control q @(i.SendLeft == 0 ? "full" : "")" name="@(key)SentQty" value="@r.SentQty" aria-label="Sent pieces" disabled="@(!Model.CanEdit)" /></td>
+                                <td><input type="number" min="0" class="form-control q @(i.ReceiveLeft == 0 ? "full" : "")" name="@(key)ReceivedQty" value="@r.ReceivedQty" aria-label="Received pieces" disabled="@(!Model.CanEdit)" /></td>
+                            }
+                            <td><input type="number" min="0" class="form-control q @(i.FeedLeft == 0 ? "full" : "")" name="@(key)InputQty" value="@r.InputQty" aria-label="Fed pieces" disabled="@(!Model.CanEdit)" /></td>
+                            <td><input type="date" class="form-control dt" name="@(key)CutDone" value="@r.CutDoneDate?.ToString("yyyy-MM-dd")" aria-label="Cut complete" disabled="@(!Model.CanEdit)" /></td>
+                            @if (showTransfer)
+                            {
+                                <td><input type="date" class="form-control dt" name="@(key)SentOn" value="@r.SentDate?.ToString("yyyy-MM-dd")" aria-label="Dispatch date" disabled="@(!Model.CanEdit)" /></td>
+                                <td><input type="date" class="form-control dt" name="@(key)ReceivedOn" value="@r.ReceivedDate?.ToString("yyyy-MM-dd")" aria-label="Receipt date" disabled="@(!Model.CanEdit)" /></td>
+                            }
+                            <td><input type="checkbox" name="@(key)FabricReady" value="true" checked="@i.FabricOk" title="Fabric ready. Line plan: @(r.Fab ?? "nothing entered")" aria-label="Fabric ready" disabled="@(!Model.CanEdit)" /></td>
+                            <td><input type="checkbox" name="@(key)MarkerReady" value="true" checked="@r.MarkerReady" aria-label="Marker ready" disabled="@(!Model.CanEdit)" /></td>
+                            <td><span class="ct-tag @tone">@action</span></td>
+                            @if (showTransfer) { <td><input class="form-control tx" name="@(key)TransferRef" value="@r.TransferRef" maxlength="60" aria-label="Transfer reference" disabled="@(!Model.CanEdit)" /></td> <td><select class="form-select form-select-sm tx tf-factory" name="@(key)TransferFactory" aria-label="Transfer factory" disabled="@(!Model.CanEdit)">
+                                    <option value=""></option>
+                                    @foreach (var fa in transferFactories.Concat(string.IsNullOrEmpty(r.TransferFactory) || transferFactories.Contains(r.TransferFactory) ? Array.Empty<string>() : new[] { r.TransferFactory })) { <option value="@fa" selected="@(fa == r.TransferFactory)">@fa</option> }
+                                </select></td> <td><select class="form-select form-select-sm tx tf-line" name="@(key)TransferLine" aria-label="Transfer line" disabled="@(!Model.CanEdit)" data-current="@r.TransferLine">
+                                    <option value=""></option>
+                                    @foreach (var tl in Model.Lines.Where(x => x.Factory == r.TransferFactory)) { <option value="@tl.Name" data-factory="@tl.Factory" selected="@(tl.Name == r.TransferLine)">@tl.Name</option> }
+                                </select></td> }
+                            <td><input type="date" class="form-control dt" name="@(key)Recovery" value="@r.RecoveryDate?.ToString("yyyy-MM-dd")" aria-label="Recovery date" disabled="@(!Model.CanEdit)" /></td>
+                            <td><input class="form-control rm" name="@(key)CutRemark" value="@r.CutRemark" title="@r.CutRemark" maxlength="300" aria-label="Owner and remarks" disabled="@(!Model.CanEdit)" /></td>
+                            <td><input class="form-control tx" name="@(key)Owner" value="@r.CutOwner" maxlength="100" aria-label="Owner" disabled="@(!Model.CanEdit)" /></td>
+                            <td>@D(i.Dates.Input)</td>
+                            <td><span class="ct-tag @(i.WrongCount ? "bad" : "good")">@(i.WrongCount ? "Check" : i.CutCountMissing(today) ? "Cut count missing" : "OK")</span></td>
+                            <td>@(i.CutDelayDays(today) > 0 ? i.CutDelayDays(today) : "")</td>
+                            @if (showTransfer) { <td>@(i.SendDelayDays(today) > 0 ? i.SendDelayDays(today) : "")</td> <td>@(i.ReceiveDelayDays(today) > 0 ? i.ReceiveDelayDays(today) : "")</td> }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (Model.CanEdit)
+        {
+            <div class="ct-save">
+                <span class="small text-muted">Type the <b>total</b> pieces done so far for each order.</span>
+                <button class="btn btn-primary" id="ctSave" disabled>💾 Save changes</button>
+            </div>
+        }
+    </form>
+}
+
+</section>
+
+<section class="ct-pane" data-pane="days" hidden>
+<div class="ct-line2">
+    <b>Achievement @previous.ToString("dd MMM", inv):</b><span>Cut @N(was.Cut)</span> @if (transfer) { <span>Sent @N(was.Sent)</span> <span>Received @N(was.Received)</span> } <span>Fed @N(was.Fed)</span>
+    <b class="ms-3">Today so far:</b><span>Cut @N(now.Cut)</span> @if (transfer) { <span>Sent @N(now.Sent)</span> <span>Received @N(now.Received)</span> } <span>Fed @N(now.Fed)</span>
+</div>
+
+<div class="ct-line2">
+    <b title="Minimum one working day of verified cut panels">One-day buffer (feed by @next.ToString("dd MMM", inv)):</b>
+    @foreach (var b in buffer)
+    {
+        <span class="@(b.Short > 0 ? "bad" : "ok")" title="@N(b.Need) pcs to feed by @next.ToString("dd MMM", inv)">@b.Name: @(b.Short > 0 ? "short " + N(b.Short) : "OK")</span>
+    }
+</div>
+
+<div class="ct-load">
+    <label>Cutting capacity (pcs a day)<input type="number" min="0" step="50" id="ctCap" class="form-control form-control-sm" placeholder="Type to check" data-factory="@factory" /></label>
+    <div data-pcs="@backlog" class="@(backlog > 0 ? "over" : "")" title="Cut-by date already passed"><small>Overdue</small><b>@N(backlog)</b></div>
+    @foreach (var d in days)
+    {
+        <div data-pcs="@d.Pcs" title="Pieces to finish cutting by this day"><small>@d.Day.ToString("ddd dd MMM", inv)</small><b>@N(d.Pcs)</b></div>
+    }
+</div>
+
+<div class="ct-box">
+<h6 class="ct-h">Lines and days (the Overview and Daily sheets of the cutting workbook)</h6>
+@{
+    var barMax = Math.Max(1, lines.Max(l => open.Where(i => i.Line.Id == l.Id).Sum(i => i.FeedLeft)));
+    var dayMax = Math.Max(1, days.Take(7).Max(d => Math.Max(open.Where(i => i.CutBy == d.Day).Sum(i => i.CutLeft), Math.Max(open.Where(i => i.SendBy == d.Day).Sum(i => i.SendLeft), open.Where(i => i.ReceiveBy == d.Day).Sum(i => i.ReceiveLeft)))));
+}
+<div class="ct-charts">
+    <div class="ct-chart">
+        <b>Outstanding pieces by line</b>
+        @foreach (var l in lines.OrderBy(x => LineNo(x.Name)).ThenBy(x => x.Name))
+        {
+            var mine = open.Where(i => i.Line.Id == l.Id).ToList();
+            <div class="ct-bars"><span>@l.Name</span>
+                <div><i style="width:@(mine.Sum(i => i.FeedLeft) * 100 / barMax)%;background:#64748b" title="Open @N(mine.Sum(i => i.FeedLeft))"></i><i style="width:@(mine.Sum(i => i.CutLeft) * 100 / barMax)%;background:#4f46e5" title="Cut to verify @N(mine.Sum(i => i.CutLeft))"></i>@if (transfer) { <i style="width:@(mine.Sum(i => i.ReceiveLeft) * 100 / barMax)%;background:#0f766e" title="Receipt to verify @N(mine.Sum(i => i.ReceiveLeft))"></i> }</div>
+            </div>
+        }
+        <small><u style="background:#64748b"></u>Open <u style="background:#4f46e5"></u>Cut to verify @if (transfer) { <u style="background:#0f766e"></u><text>Receipt to verify</text> }</small>
+    </div>
+    <div class="ct-chart">
+        <b>Next seven days of outstanding @(transfer ? "transfers and " : "")cutting</b>
+        <div class="ct-cols">
+            @foreach (var d in days.Take(7))
+            {
+                <div><div class="ct-colbars"><i style="height:@(open.Where(i => i.CutBy == d.Day).Sum(i => i.CutLeft) * 100 / dayMax)%;background:#4f46e5" title="Cut due"></i>@if (transfer) { <i style="height:@(open.Where(i => i.SendBy == d.Day).Sum(i => i.SendLeft) * 100 / dayMax)%;background:#7c3aed" title="Dispatch due"></i> <i style="height:@(open.Where(i => i.ReceiveBy == d.Day).Sum(i => i.ReceiveLeft) * 100 / dayMax)%;background:#0f766e" title="Receipt due"></i> }</div><small>@d.Day.ToString("dd MMM", inv)</small></div>
+            }
+        </div>
+        <small><u style="background:#4f46e5"></u>Cut due @if (transfer) { <u style="background:#7c3aed"></u><text>Dispatch due</text> <u style="background:#0f766e"></u><text>Receipt due</text> }</small>
+    </div>
+</div>
+
+    <div class="table-responsive mt-2">
+        <table class="table table-sm align-middle mb-3">
+            <thead><tr><th>Line</th><th class="text-end">POs</th><th class="text-end">Order pcs</th><th class="text-end">Cut to verify</th>@if (transfer) { <th class="text-end">Sent to verify</th><th class="text-end">Receipt to verify</th> }<th class="text-end">Still to feed</th><th class="text-end">Due to feed by @next.ToString("dd MMM", inv)</th><th class="text-end">Missing cut count</th></tr></thead>
+            <tbody>
+            @foreach (var l in lines.OrderBy(x => LineNo(x.Name)).ThenBy(x => x.Name))
+            {
+                var mine = open.Where(i => i.Line.Id == l.Id).ToList();
+                <tr><td><b>@l.Name</b></td><td class="text-end">@mine.Count</td><td class="text-end">@N(mine.Sum(i => i.Row.Qty))</td><td class="text-end">@N(mine.Sum(i => i.CutLeft))</td>@if (transfer) { <td class="text-end">@N(mine.Sum(i => i.SendLeft))</td><td class="text-end">@N(mine.Sum(i => i.ReceiveLeft))</td> }<td class="text-end">@N(mine.Sum(i => i.FeedLeft))</td><td class="text-end">@N(mine.Where(i => i.Feed <= next).Sum(i => i.FeedLeft))</td><td class="text-end">@mine.Count(i => i.CutCountMissing(today))</td></tr>
+            }
+                <tr class="fw-bold"><td>Total</td><td class="text-end">@open.Count</td><td class="text-end">@N(open.Sum(i => i.Row.Qty))</td><td class="text-end">@N(open.Sum(i => i.CutLeft))</td>@if (transfer) { <td class="text-end">@N(open.Sum(i => i.SendLeft))</td><td class="text-end">@N(open.Sum(i => i.ReceiveLeft))</td> }<td class="text-end">@N(open.Sum(i => i.FeedLeft))</td><td class="text-end">@N(open.Where(i => i.Feed <= next).Sum(i => i.FeedLeft))</td><td class="text-end">@open.Count(i => i.CutCountMissing(today))</td></tr>
+            </tbody>
+        </table>
+        <table class="table table-sm align-middle mb-1">
+            <thead><tr><th>Date</th><th class="text-end">Original cut load</th><th class="text-end">Cut due pcs</th>@if (transfer) { <th class="text-end">Dispatch due</th><th class="text-end">Receipt due</th> }<th class="text-end">Feed due</th><th class="text-end">Capacity pcs</th><th class="text-end">Free / (short)</th></tr></thead>
+            <tbody>
+                <tr class="table-danger"><td><b>Overdue</b></td><td class="text-end">@N(open.Where(i => i.Dates.Cut < today).Sum(i => i.FeedLeft))</td><td class="text-end">@N(open.Where(i => i.CutBy < today).Sum(i => i.CutLeft))</td>@if (transfer) { <td class="text-end">@N(open.Where(i => i.SendBy < today).Sum(i => i.SendLeft))</td><td class="text-end">@N(open.Where(i => i.ReceiveBy < today).Sum(i => i.ReceiveLeft))</td> }<td class="text-end">@N(open.Where(i => i.Feed < today).Sum(i => i.FeedLeft))</td><td></td><td></td></tr>
+                @foreach (var dd in days)
+                {
+                    <tr><td>@dd.Day.ToString("ddd dd MMM", inv)</td><td class="text-end">@N(open.Where(i => i.Dates.Cut == dd.Day).Sum(i => i.FeedLeft))</td><td class="text-end">@N(open.Where(i => i.CutBy == dd.Day).Sum(i => i.CutLeft))</td>@if (transfer) { <td class="text-end">@N(open.Where(i => i.SendBy == dd.Day).Sum(i => i.SendLeft))</td><td class="text-end">@N(open.Where(i => i.ReceiveBy == dd.Day).Sum(i => i.ReceiveLeft))</td> }<td class="text-end">@N(open.Where(i => i.Feed == dd.Day).Sum(i => i.FeedLeft))</td><td class="text-end ct-capcell"></td><td class="text-end ct-freecell" data-due="@open.Where(i => i.CutBy == dd.Day).Sum(i => i.CutLeft)"></td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+
+
+</div>
+</section>
+
+<section class="ct-pane" data-pane="materials" hidden>
+    <p class="small text-muted mb-2">Materials sheet: confirm the actual fabric and marker readiness before cutting. A supplier ETA does not confirm receipt.</p>
+    <form method="post" action="/CutPlan/SaveMaterials" id="ctMat">
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="lineId" value="@line.Id" />
+        <div class="ct-wrap">
+            <table class="ct-table">
+                <thead><tr><th>Line</th><th>MIE PO</th><th>Style</th><th>Fabric</th><th>Colour</th><th class="g-date">Marker plan</th><th class="g-date">Original cut</th><th class="g-date">Original feed</th><th>Fabric note 1</th><th>Fabric note 2</th><th>Sewing trim note</th><th>Plan cut pcs</th><th>Plan input pcs</th></tr></thead>
+                <tbody>
+                    @foreach (var i in open)
+                    {
+                        var r = i.Row; var k = "rows[" + r.Id + "].";
+                        <tr>
+                            <td><b>@i.Line.Name</b></td><td><b>@r.MiePo</b></td><td>@r.Model</td><td>@r.FabricQul</td><td>@r.Color</td>
+                            <td><input type="date" class="form-control dt" name="@(k)MarkerPlan" value="@r.MarkerPlan?.ToString("yyyy-MM-dd")" aria-label="Marker plan" disabled="@(!Model.CanEdit)" /></td>
+                            <td>@D(i.Dates.Cut)</td><td>@D(i.Dates.Input)</td>
+                            <td><input class="form-control tx" name="@(k)FabricNote1" value="@r.FabricNote1" maxlength="200" aria-label="Fabric note 1" disabled="@(!Model.CanEdit)" /></td>
+                            <td><input class="form-control tx" name="@(k)FabricNote2" value="@r.FabricNote2" maxlength="200" aria-label="Fabric note 2" disabled="@(!Model.CanEdit)" /></td>
+                            <td><input class="form-control tx" name="@(k)TrimNote" value="@r.TrimNote" maxlength="200" aria-label="Sewing trim note" disabled="@(!Model.CanEdit)" /></td>
+                            <td>@N(r.Qty)</td><td>@N(r.Qty)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (Model.CanEdit) { <div class="ct-save"><button class="btn btn-primary">💾 Save materials</button></div> }
+    </form>
+</section>
+
+<section class="ct-pane" data-pane="who" hidden>
+<h6 class="ct-h">Who is responsible for what</h6>
+<div class="ct-rules">
+    <div class="@(notReady > 0 ? "bad" : "")"><b>Fabric and marker readiness</b><span>Before cutting · Planning / Stores</span><em>@(notReady > 0 ? notReady + " order(s) not ready" : "All ready")</em></div>
+    <div class="@(backlog > 0 ? "bad" : "")"><b>Cutting completion</b><span>@CutFlow.CutDaysBefore working days before feed · Cutting Manager</span><em>@(backlog > 0 ? N(backlog) + " pcs late" : "On time")</em></div>
+    @if (transfer)
+    {
+        var sendLate = open.Where(i => i.SendLate(today)).Sum(i => i.SendLeft);
+        var receiveLate = open.Where(i => i.ReceiveLate(today)).Sum(i => i.ReceiveLeft);
+        <div class="@(sendLate > 0 ? "bad" : "")"><b>Checking, bundling, dispatch</b><span>@CutFlow.SendDaysBefore working days before feed · @cutAt</span><em>@(sendLate > 0 ? N(sendLate) + " pcs late" : "On time")</em></div>
+        <div class="@(receiveLate > 0 ? "bad" : "")"><b>Receipt and verification</b><span>@CutFlow.ReceiveDaysBefore working day before feed · FM @factory</span><em>@(receiveLate > 0 ? N(receiveLate) + " pcs late" : "On time")</em></div>
+    }
+    @{ var feedLate = open.Where(i => i.FeedLate(today)).Sum(i => i.FeedLeft); }
+    <div class="@(feedLate > 0 ? "bad" : "")"><b>Line feeding</b><span>As per production plan · Production</span><em>@(feedLate > 0 ? N(feedLate) + " pcs late" : "On time")</em></div>
+</div>
+<h6 class="ct-h mt-3">Operating instructions (Guide sheet)</h6>
+<div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <thead><tr><th>Stage</th><th>Owner</th><th>When</th><th>What to confirm</th><th>Record</th><th>Escalate to</th></tr></thead>
+        <tbody>
+            <tr><td>Release</td><td>Planning / stores</td><td>Before cutting</td><td>Fabric and marker</td><td>Fabric and Marker boxes</td><td>Planning manager</td></tr>
+            <tr><td>Cut and bundle</td><td>@(cutAt ?? factory)</td><td>@(transfer ? "Before dispatch" : "Before feeding")</td><td>PO, shade and size</td><td>Cut total and Cut complete</td><td>Cutting manager</td></tr>
+            @if (transfer)
+            {
+                <tr><td>Transport</td><td>Dispatch team</td><td>At loading</td><td>Bundle count</td><td>Sent total, Dispatch date, Transfer ref.</td><td>Logistics manager</td></tr>
+                <tr><td>Receipt</td><td>@factory stores</td><td>At unloading</td><td>Shortage and rejects</td><td>Received total and Receipt date</td><td>Factory manager</td></tr>
+            }
+            <tr><td>Line feeding</td><td>Line supervisor</td><td>Each shift</td><td>Accepted line input</td><td>Fed total</td><td>Production manager</td></tr>
+        </tbody>
+    </table>
+</div>
+<p class="small text-muted">Use the original feeding dates until planning approves a change. Enter full PO totals, including earlier input. A blank count is unconfirmed: record zero only after checking. A later stage shows the minimum already done in an earlier one.</p>
+<p class="small text-muted mb-2">Overall coordination: <b>GM Production</b>. Daily review and update: <b>Cutting Manager</b> and <b>FM @factory</b>.@if (saved != null) { <text> Last saved by <b>@saved.UpdatedBy</b> on @saved.UpdatedAt!.Value.ToLocalTime().ToString("dd MMM HH:mm", inv).</text> }</p>
+
+</section>
+
+<section class="ct-pane" data-pane="print" hidden>
+    <p class="small text-muted mb-2">Daily cutting@(transfer ? " and transport" : "") list for @factory. Use it for the shift meeting. Balances include work awaiting confirmation.</p>
+    <button type="button" class="btn btn-sm btn-primary mb-2" id="ctPrint">🖨 Print</button>
+    <div class="ct-wrap" id="ctPrintArea">
+        <table class="ct-table">
+            <thead><tr><th>Line</th><th>MIE PO</th><th>Style</th><th>Open pcs</th><th>Cut plan</th><th>Cut due</th>@if (transfer) { <th>Send by</th> <th>Receive by</th> }<th>Feed date</th><th>Cut left</th>@if (transfer) { <th>Send left</th> <th>Receipt gap</th> }<th>Action</th></tr></thead>
+            <tbody>
+                @foreach (var i in open)
+                {
+                    <tr><td>@i.Line.Name</td><td>@i.Row.MiePo</td><td>@i.Row.Model</td><td>@N(i.FeedLeft)</td><td>@D(i.Dates.Cut)</td><td>@D(i.CutBy)</td>@if (transfer) { <td>@D(i.SendBy)</td> <td>@D(i.ReceiveBy)</td> }<td>@D(i.Feed)</td><td>@N(i.CutLeft)</td>@if (transfer) { <td>@N(i.SendLeft)</td> <td>@N(i.ReceiveLeft)</td> }<td>@i.NextAction(today)</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="ct-pane" data-pane="report" hidden>
+<div class="ct-box">
+<h6 class="ct-h">📣 Report material shortages and delays (@problems.Count order(s))</h6>
+    <textarea id="ctReport" class="form-control" rows="10" readonly>@report.ToString()</textarea>
+    <button type="button" class="btn btn-sm btn-primary" id="ctCopy">📋 Copy text</button>
+    <span class="small text-muted ms-2">Paste it into your email or chat. The same orders are in the Excel "Exceptions" sheet.</span>
+
+
+</div>
+</section>
+
+<script>
+(() => {
+    const rows = [...document.querySelectorAll('#ctForm .ct-table tbody tr')], find = document.getElementById('ctFind'), fed = document.getElementById('ctFed');
+    const chips = document.querySelectorAll('.ct-chip[data-line]'), steps = document.querySelectorAll('button.ct-step');
+    let line = '', view = '';
+    const filter = () => {
+        const q = find.value.trim().toLowerCase();
+        rows.forEach(tr => tr.hidden = (line && tr.dataset.line !== line) || (view && !tr.dataset.views.split(' ').includes(view))
+            || (!fed.checked && !view && !!tr.dataset.fed && !tr.classList.contains('dirty')) || (!!q && !tr.textContent.toLowerCase().includes(q)));
+    };
+    chips.forEach(c => c.addEventListener('click', () => { line = c.dataset.line; chips.forEach(x => x.classList.toggle('on', x === c)); filter(); }));
+    steps.forEach(s => s.addEventListener('click', () => { view = view === s.dataset.view ? '' : s.dataset.view; steps.forEach(x => x.classList.toggle('on', x.dataset.view === view)); filter(); }));
+    const show = name => window.ctShow(name);
+    steps.forEach(s => s.addEventListener('click', () => show('orders')));
+    find.addEventListener('input', filter);
+    find.addEventListener('keydown', ev => ev.key === 'Enter' && ev.preventDefault());
+    fed.addEventListener('change', filter);
+    filter();
+
+    // only the rows that were changed are saved, so another person's entries are not written over
+    const form = document.getElementById('ctForm'), save = document.getElementById('ctSave');
+    form?.querySelectorAll('select').forEach(s => s.dataset.was = s.value);
+    const altered = tr => [...tr.querySelectorAll('input:not([type=hidden]), select')].some(i => i.tagName === 'SELECT' ? i.value !== i.dataset.was : i.type === 'checkbox' ? i.checked !== i.defaultChecked : i.value !== i.defaultValue);
+    let sending = false;
+    // "change" as well: choosing a transfer factory rebuilds the line list after "input" has fired
+    ['input', 'change'].forEach(type => form?.addEventListener(type, ev => {
+        const tr = ev.target.closest('tr'); if (!tr) return;
+        tr.classList.toggle('dirty', altered(tr));
+        if (save) save.disabled = !rows.some(r => r.classList.contains('dirty'));
+    }));
+    form?.addEventListener('submit', () => { sending = true; rows.filter(r => !r.classList.contains('dirty')).forEach(r => r.querySelectorAll('input, select').forEach(i => i.disabled = true)); });
+    window.addEventListener('beforeunload', ev => { if (!sending && rows.some(r => r.classList.contains('dirty'))) ev.preventDefault(); });
+
+    const copy = document.getElementById('ctCopy'), text = document.getElementById('ctReport');
+    copy.addEventListener('click', async () => {
+        // the clipboard needs https; without it the text is selected and copied the old way
+        try { await navigator.clipboard.writeText(text.value); } catch { text.select(); document.execCommand('copy'); }
+        copy.textContent = '✓ Copied';
+    });
+
+    // cutting capacity, remembered on this computer
+    const cap = document.getElementById('ctCap'), boxes = document.querySelectorAll('.ct-load div[data-pcs]'), key = 'll.cutcap.' + cap.dataset.factory;
+    cap.value = localStorage.getItem(key) || '';
+    const paint = () => boxes.forEach((b, i) => {
+        if (i === 0) return;
+        const limit = Number(cap.value), pcs = Number(b.dataset.pcs);
+        b.classList.toggle('over', limit > 0 && pcs > limit);
+        b.classList.toggle('fit', limit > 0 && pcs > 0 && pcs <= limit);
+    });
+    const cells = () => document.querySelectorAll('.ct-freecell').forEach(c => {
+        const limit = Number(cap.value), row = c.parentElement;
+        row.querySelector('.ct-capcell').textContent = limit > 0 ? limit.toLocaleString() : '';
+        c.textContent = limit > 0 ? (limit - Number(c.dataset.due)).toLocaleString() : '';
+        c.style.color = limit > 0 && limit < Number(c.dataset.due) ? '#dc2626' : '';
+    });
+    cap.addEventListener('input', () => { localStorage.setItem(key, cap.value); paint(); cells(); });
+    paint(); cells();
+
+    // the print list opens on its own page, so the menu and the other tabs are not printed
+    document.getElementById('ctPrint').addEventListener('click', () => {
+        const w = window.open('', '_blank'); if (!w) return;
+        w.document.write('<html><head><title>Cutting list</title><style>body{font:12px Arial}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:3px 6px;text-align:left}th{background:#e2e8f0}</style></head><body><h3>' + document.title.split(' - ')[0] + ' ' + new Date().toDateString() + '</h3>' + document.getElementById('ctPrintArea').innerHTML + '</body></html>');
+        w.document.close(); w.print();
+    });
+})();
+</script>
+
+<script>
+(function () {
+    // the transfer line list follows the transfer factory chosen on the same row
+    var lines = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(transferLines.Select(t => new { f = t.Factory, n = t.Name })));
+    function fill(fs, keep) {
+        var ls = fs.closest('tr').querySelector('.tf-line');
+        if (!ls) return;
+        var cur = keep || '';
+        ls.innerHTML = '';
+        ls.appendChild(new Option('', ''));
+        var found = false;
+        lines.filter(function (x) { return x.f === fs.value; }).forEach(function (x) {
+            ls.appendChild(new Option(x.n, x.n, false, x.n === cur));
+            if (x.n === cur) found = true;
+        });
+        if (cur && !found && fs.value) ls.appendChild(new Option(cur, cur, false, true));
+    }
+    document.querySelectorAll('.tf-factory').forEach(function (fs) {
+        fs.addEventListener('change', function () { fill(fs, ''); });
+    });
+})();
+</script>

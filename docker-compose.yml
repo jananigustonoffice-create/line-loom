@@ -1,0 +1,23 @@
+services:
+  sewplan:
+    build: .
+    image: sewplan-pro:latest
+    container_name: sewplan-pro
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    environment:
+      ConnectionStrings__LineLoom: ${DB_CONNECTION:?Set DB_CONNECTION in the .env file}
+      Seed__AdminPassword: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in the .env file}
+      # turned on by docker-compose.plansync.yml
+      PlanSync__Enabled: "false"
+    volumes:
+      - sewplan-keys:/home/app/.aspnet/DataProtection-Keys
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  sewplan-keys:

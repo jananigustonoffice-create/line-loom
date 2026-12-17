@@ -1,7 +1,9 @@
+using Azure.Identity;
 using LineLoom.Data;
 using LineLoom.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.EntityFrameworkCore;
+using UglyToad.PdfPig.Fonts.AdobeFontMetrics;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -26,6 +28,10 @@ builder.Services.AddScoped<CopilotService>();
 builder.Services.AddScoped<ReportService>();
 builder.Services.AddScoped<ManagementService>();
 builder.Services.AddHostedService<SnapshotHostedService>();
+builder.Services.AddScoped<PlanSyncEngine>();
+builder.Services.AddSingleton<PlanSyncState>();
+builder.Services.AddSingleton<PlanSyncHostedService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<PlanSyncHostedService>());
 builder.Services.AddAntiforgery(o => o.HeaderName = "RequestVerificationToken");   // fetch() calls send the token in this header
 
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -62,5 +68,6 @@ app.UseAuthorization();
 app.MapControllerRoute(name: "default", pattern: "{controller=Home}/{action=Index}/{id?}");
 
 await Seeder.SeedAsync(app.Services, builder.Configuration["Seed:AdminPassword"] ?? "LineLoom@2026");
+
 
 app.Run();

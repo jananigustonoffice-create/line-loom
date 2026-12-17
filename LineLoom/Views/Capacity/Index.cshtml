@@ -1,0 +1,229 @@
+@model LineLoom.Controllers.CapacityVm
+@using LineLoom.Domain
+@using LineLoom.Controllers
+@using System.Globalization
+@{
+    var book = Model.Region == OrderBookRegion.SL ? "SL" : "MM";
+    var slug = OrderBookRules.Slug(Model.Region);
+    ViewData["Title"] = book + " capacity calendar";
+    var inv = CultureInfo.InvariantCulture;
+    string D(DateOnly d) => d.ToString("dd MMM", inv);
+    string N(int v) => v.ToString("N0", inv);
+    var home = "/Capacity/" + slug;
+    string Q(DateOnly? month = null, DateOnly? day = null)
+    {
+        var q = new List<string> { "factory=" + (Model.Factory == null ? "all" : Uri.EscapeDataString(Model.Factory)) };
+        if (month != null) q.Add("month=" + month.Value.ToString("yyyy-MM", inv));
+        if (day != null) q.Add("date=" + day.Value.ToString("yyyy-MM-dd", inv));
+        if (Model.SmvTyped) q.Add("smv=" + Model.Smv.ToString(inv));
+        return home + "?" + string.Join("&", q);
+    }
+    var lead = ((int)Model.Month.DayOfWeek + 6) % 7; // Monday first
+    var monthPcs = Model.Days.Where(d => d.Date >= Model.Today).ToList();
+    var freeMonth = monthPcs.Sum(d => d.FreePcs);
+    var usedMonth = monthPcs.Sum(d => d.UsedPcs);
+    var capMonth = monthPcs.Sum(d => d.CapacityPcs);
+    // used % of the month (from today), for the whole choice and for each line
+    int? Pct(int used, int cap) => cap > 0 ? (int)Math.Round(used * 100.0 / cap) : null;
+    string Shade(int pct) => pct >= 90 ? "#16a34a" : pct >= 40 ? "#d97706" : "#dc2626";
+    var monthPct = Pct(usedMonth, capMonth);
+    var byLine = monthPcs.SelectMany(d => d.Lines).GroupBy(l => l.Line.Id)
+        .Select(g => (g.First().Line, Cap: g.Where(x => !x.Off).Sum(x => x.CapacityPcs), Used: g.Sum(x => x.UsedPcs), Free: g.Sum(x => x.FreePcs)))
+        .OrderBy(x => x.Line.Factory).ThenBy(x => int.TryParse(System.Text.RegularExpressions.Regex.Match(x.Line.Name, @"\d+").Value, out var n) ? n : int.MaxValue).ToList();
+}
+<style>
+    .cp-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: .85rem 1rem; margin-bottom: .8rem; min-width: 0; }
+    .cp-top { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .8rem; }
+    .cp-fac { border: 1px solid var(--line); border-radius: 999px; padding: .2rem .8rem; font-weight: 700; font-size: .85rem; text-decoration: none; color: inherit; background: var(--surface); }
+    .cp-fac.on { background: #4338ca; color: #fff; border-color: #4338ca; }
+    .cp-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: .6rem; margin-bottom: .8rem; }
+    .cp-kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: .55rem .8rem; } .cp-kpi small { font-weight: 800; text-transform: uppercase; opacity: .7; font-size: .68rem; display: block; } .cp-kpi b { font-size: 1.35rem; }
+    .cp-head { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: .6rem; } .cp-head h5 { margin: 0; font-weight: 800; }
+    .cp-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+    .cp-dow { font-size: .72rem; font-weight: 800; text-transform: uppercase; opacity: .65; text-align: center; }
+    .cp-day { display: block; border-radius: 10px; border: 2px solid transparent; padding: .3rem .4rem; min-height: 78px; text-decoration: none; color: #0f172a; min-width: 0; overflow: hidden; }
+    .cp-day b { font-size: .95rem; } .cp-day span { display: block; font-size: .72rem; line-height: 1.25; }
+    .cp-day.full { background: #bbf7d0; } .cp-day.some { background: #fde68a; } .cp-day.idle { background: #fecaca; } .cp-day.off { background: #e2e8f0; color: #64748b; } .cp-day.past { background: #f1f5f9; color: #94a3b8; }
+    .cp-day:hover { border-color: #4338ca; } .cp-day.pick { border-color: #4338ca; box-shadow: 0 0 0 2px #c7d2fe; } .cp-day.today b::after { content: " ●"; color: #4338ca; font-size: .6rem; }
+    .cp-key { display: flex; flex-wrap: wrap; gap: .4rem .9rem; font-size: .78rem; margin: .6rem 0 0; } .cp-key i { display: inline-block; width: .9rem; height: .9rem; border-radius: 4px; vertical-align: -2px; margin-right: .3rem; }
+    .cp-bar { height: 8px; background: #fde68a; border-radius: 4px; overflow: hidden; min-width: 70px; } .cp-bar i { display: block; height: 100%; background: #16a34a; }
+    .cp-tag { display: inline-block; border-radius: 8px; padding: .05rem .55rem; font-weight: 800; font-size: .75rem; color: #fff; } .cp-tag.u { background: #16a34a; } .cp-tag.f { background: #d97706; } .cp-tag.o { background: #64748b; }
+    .cp-tbl { width: 100%; font-size: .85rem; } .cp-tbl th { font-size: .7rem; text-transform: uppercase; opacity: .7; } .cp-tbl td, .cp-tbl th { padding: .3rem .4rem; vertical-align: top; overflow-wrap: anywhere; }
+    .cp-scroll { overflow-x: auto; }
+    .cp-day .p { font-size: 1.45rem; font-weight: 800; line-height: 1.15; text-align: center; } .cp-day .p em { font-style: normal; font-size: .68rem; font-weight: 700; margin-left: .2rem; }
+    .cp-meter { display: block; height: 7px; border-radius: 6px; background: rgba(15,23,42,.14); overflow: hidden; margin: .15rem 0; } .cp-meter i { display: block; height: 100%; border-radius: 6px; background: var(--c); }
+    .cp-lines { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: .6rem; }
+    .cp-line { border: 1px solid var(--line); border-radius: 12px; padding: .55rem .8rem; }
+    .cp-line header { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; } .cp-line header b { font-size: .9rem; } .cp-line header strong { font-size: 1.35rem; font-weight: 800; color: var(--c); }
+    .cp-line small { display: block; font-size: .74rem; opacity: .7; }
+    @@media (max-width: 767px) { .cp-day { min-height: 58px; padding: .2rem; } .cp-day span.x { display: none; } }
+    @@media (max-width: 479px) { .cp-grid { gap: 3px; } .cp-day b { font-size: .8rem; } .cp-day span { font-size: .62rem; } }
+</style>
+
+<div class="cp-top">
+    <h4 class="m-0 fw-bold">📅 @book capacity calendar</h4>
+    <span class="flex-grow-1"></span>
+    <a class="btn btn-sm btn-success" href="/Placement/@slug">📍 Where to place an order</a>
+    <a class="btn btn-sm btn-outline-secondary" href="/PlanDashboard/@slug">📊 Dashboard</a>
+</div>
+<div class="cp-top">
+    @foreach (var f in Model.Factories)
+    {
+        <a class="cp-fac @(Model.Factory == f ? "on" : "")" href="@home?factory=@Uri.EscapeDataString(f)">@f</a>
+    }
+    <a class="cp-fac @(Model.Factory == null ? "on" : "")" href="@home?factory=all">All factories</a>
+    <span class="flex-grow-1"></span>
+    <form method="get" action="@home" class="d-flex gap-2 align-items-center">
+        <input type="hidden" name="factory" value="@(Model.Factory ?? "all")" />
+        <input type="hidden" name="month" value="@Model.Month.ToString("yyyy-MM", inv)" />
+        <label class="small fw-bold" for="cpSmv">Pieces at SMV</label>
+        <input id="cpSmv" name="smv" type="number" step="0.1" min="0" class="form-control form-control-sm" style="width:90px" value="@Model.Smv.ToString(inv)" />
+        <button class="btn btn-sm btn-primary">Update</button>
+    </form>
+</div>
+@if (!Model.SmvTyped)
+{
+    <p class="small text-muted mb-2">Pieces are worked out with the average SMV of the planned orders (@Model.Smv.ToString("0.#", inv)). Type another SMV to see what a different style would give.</p>
+}
+
+<div class="cp-kpis">
+    <div class="cp-kpi" style="border-color:@(monthPct is { } c ? Shade(c) : "#64748b")">
+        <small>Percentage used</small><b style="color:@(monthPct is { } c2 ? Shade(c2) : "inherit")">@(monthPct is { } v ? v + "%" : "–")</b>
+        <span class="cp-meter" style="--c:@Shade(monthPct ?? 0)"><i style="width:@(Math.Min(100, monthPct ?? 0))%"></i></span>
+    </div>
+    <div class="cp-kpi"><small>Lines</small><b>@Model.LineCount</b></div>
+    <div class="cp-kpi"><small>Capacity this month</small><b>@N(capMonth)</b> pcs</div>
+    <div class="cp-kpi"><small>Used by orders</small><b>@N(usedMonth)</b> pcs</div>
+    <div class="cp-kpi" style="border-color:#d97706"><small>Not used (free)</small><b style="color:#b45309">@N(freeMonth)</b> pcs</div>
+</div>
+
+<div class="cp-card">
+    <div class="cp-head">
+        <a class="btn btn-sm btn-outline-secondary" href="@Q(Model.Month.AddMonths(-1))">‹</a>
+        <h5>@Model.Month.ToString("MMMM yyyy", inv)</h5>
+        <a class="btn btn-sm btn-outline-secondary" href="@Q(Model.Month.AddMonths(1))">›</a>
+        <a class="btn btn-sm btn-outline-secondary" href="@Q(new DateOnly(Model.Today.Year, Model.Today.Month, 1), Model.Today)">Today</a>
+        <span class="small text-muted">👆 Click a date to see every line.</span>
+    </div>
+    <div class="cp-grid">
+        @foreach (var n in new[] { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }) { <div class="cp-dow">@n</div> }
+        @for (var i = 0; i < lead; i++) { <div></div> }
+        @foreach (var d in Model.Days)
+        {
+            var past = d.Date < Model.Today;
+            var cls = past ? "past" : d.Working == 0 ? "off" : d.Percent >= 90 ? "full" : d.Percent >= 40 ? "some" : "idle";
+            <a class="cp-day @cls @(Model.Picked == d.Date ? "pick" : "") @(d.Date == Model.Today ? "today" : "")" href="@Q(Model.Month, d.Date)">
+                <b>@d.Date.Day</b>
+                @if (past) { }
+                else if (d.Working == 0) { <span>Closed</span> }
+                else
+                {
+                    <span class="p">@d.Percent%<em>used</em></span>
+                    <span class="cp-meter" style="--c:@Shade((int)d.Percent)"><i style="width:@(Math.Min(100, (int)d.Percent))%"></i></span>
+                    <span class="x">Free @N(d.FreePcs) pcs</span>
+                }
+            </a>
+        }
+    </div>
+    <div class="cp-key">
+        <span><i style="background:#bbf7d0"></i>Fully used (90%+)</span>
+        <span><i style="background:#fde68a"></i>Partly used</span>
+        <span><i style="background:#fecaca"></i>Mostly free (under 40% used)</span>
+        <span><i style="background:#e2e8f0"></i>Factory closed</span>
+    </div>
+</div>
+
+@if (byLine.Any(x => x.Cap > 0))
+{
+    <div class="cp-card">
+        <h5 class="fw-bold">📊 Line wise percentage used <small class="fw-normal text-muted fs-6">@Model.Month.ToString("MMMM yyyy", inv), from today</small></h5>
+        <div class="cp-lines">
+            @foreach (var x in byLine)
+            {
+                var pct = Pct(x.Used, x.Cap) ?? 0;
+                <div class="cp-line" style="--c:@Shade(pct)">
+                    <header><b>@(Model.Factory == null ? x.Line.Factory + " · " : "")@x.Line.Name</b><strong>@pct%</strong></header>
+                    <span class="cp-meter"><i style="width:@(Math.Min(100, pct))%"></i></span>
+                    <small>Used @N(x.Used) of @N(x.Cap) pcs · free @N(x.Free)</small>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@if (Model.Day is { } day)
+{
+    var closedDay = day.Working == 0;
+    <div class="cp-card">
+        <div class="cp-head">
+            <h5>@day.Date.ToString("dddd dd MMM yyyy", inv)</h5>
+            @if (day.Date < Model.Today) { <span class="cp-tag o">Past day</span> }
+            else if (closedDay) { <span class="cp-tag o">Factory closed</span> }
+            else
+            {
+                <span class="cp-tag u">Used @N(day.UsedPcs) pcs (@day.Percent%)</span>
+                <span class="cp-tag f">Free @N(day.FreePcs) pcs on @day.FreeLines line@(day.FreeLines == 1 ? "" : "s")</span>
+            }
+        </div>
+        @if (day.Date >= Model.Today)
+        {
+            <div class="cp-scroll">
+                <table class="cp-tbl">
+                    <thead><tr><th>Line</th><th>Status</th><th>Capacity</th><th>Used</th><th>Free</th><th>Order on that day</th></tr></thead>
+                    <tbody>
+                        @foreach (var l in day.Lines.OrderByDescending(x => x.Free).ThenBy(x => x.Line.Factory).ThenBy(x => x.Line.Name))
+                        {
+                            <tr>
+                                <td><b>@l.Line.Factory · @l.Line.Name</b></td>
+                                <td>
+                                    @if (l.Off) { <span class="cp-tag o">Closed</span> }
+                                    else if (l.Free >= 0.5m) { <span class="cp-tag f">Not used</span> }
+                                    else { <span class="cp-tag u">Used</span> }
+                                </td>
+                                <td>@(l.Off ? "-" : N(l.CapacityPcs) + " pcs")</td>
+                                <td>@if (!l.Off) { <div class="cp-bar"><i style="width:@Math.Min(100, (int)Math.Round(l.Used * 100))%"></i></div><small>@Math.Min(100, (int)Math.Round(l.Used * 100))%</small> }</td>
+                                <td>@(l.Off ? "-" : N(l.FreePcs) + " pcs")</td>
+                                <td>
+                                    @foreach (var j in l.Jobs)
+                                    {
+                                        <div>@j.Row.Model @(j.Row.Cust) · @N(j.Row.ToSew) pcs · till @D(j.End)@(j.Late ? " ⚠ late" : "")</div>
+                                    }
+                                    @if (l.Jobs.Count == 0 && !l.Off) { <span class="text-muted">Nothing planned</span> }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <p class="small text-muted mt-2 mb-0">A line shown "Not used" could sew the free pieces this day, but no order is planned on it. See "Where to place an order" to fill it.</p>
+        }
+    </div>
+}
+
+<div class="cp-card">
+    <h5 class="fw-bold">🟠 Capacity not used in the next 60 days</h5>
+    @if (Model.Gaps.Count == 0)
+    {
+        <p class="mb-0">Every open day is planned. No free capacity.</p>
+    }
+    else
+    {
+        <div class="cp-scroll">
+            <table class="cp-tbl">
+                <thead><tr><th>Line</th><th>Free from</th><th>to</th><th>Working days</th><th>Pieces it could sew</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var g in Model.Gaps.Take(25))
+                    {
+                        <tr>
+                            <td><b>@g.Line.Factory · @g.Line.Name</b></td>
+                            <td>@D(g.From)</td><td>@D(g.To)</td><td>@g.WorkDays</td><td>@N(g.Pcs)</td>
+                            <td><a href="@Q(new DateOnly(g.From.Year, g.From.Month, 1), g.From)">Open date ›</a></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <p class="small text-muted mt-2 mb-0">These are the days the factory could sew but no order is planned. Sell them with a new order, or bring an order forward.</p>
+    }
+</div>
+<p class="small text-muted">Capacity = operators × minutes × attendance × efficiency ÷ SMV, from each line's settings. Used = days covered by the line plan's orders (same dates as the Line Plan). A day with the factory closed (Sunday, holiday) has no capacity.</p>

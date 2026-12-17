@@ -1,0 +1,35 @@
+@model LineLoom.Controllers.LinePlanVm
+@using LineLoom.Domain
+@{
+    var book = Model.Region == OrderBookRegion.SL ? "SL" : "MM";
+    var slug = OrderBookRules.Slug(Model.Region);
+    ViewData["Title"] = book + " cut";
+    var line = Model.Line;
+}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    @foreach (var fac in Model.Lines.GroupBy(l => l.Factory))
+    {
+        <a class="ct-chip text-decoration-none @(fac.Key == line?.Factory ? "on" : "")" href="/CutTracker/@slug?line=@fac.First().Id">@fac.Key <small>@fac.Count() lines</small></a>
+    }
+    @if (line != null && Model.CanEdit)
+    {
+        <form method="post" action="/CutPlan/SetCutAt" class="d-flex gap-1 align-items-center">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="lineId" value="@line.Id" />
+            <label class="small fw-bold m-0" for="cutAt">@line.Factory is cut at</label>
+            <input id="cutAt" name="cutAt" class="form-control form-control-sm" style="width:170px" value="@CutFlow.CutAt(line)" placeholder="this factory" maxlength="100" title="Empty: cut in the factory itself. A name: bundles are dispatched from there and received here." />
+            <button class="btn btn-sm btn-outline-primary">Save</button>
+        </form>
+    }
+    <span class="flex-grow-1"></span>
+    <a class="btn btn-sm btn-outline-secondary" href="/CutDashboard/@slug">✂️ Cut plan dashboard</a>
+    @if (line != null) { <a class="btn btn-sm btn-outline-secondary" href="/LinePlan/@slug?line=@line.Id">▥ Line plan</a> }
+</div>
+@if (line == null)
+{
+    <div class="alert alert-info">There is no @book line plan yet. Add lines in the Line Plan first.</div>
+}
+else
+{
+    <partial name="_CutPlan" model="Model" />
+}

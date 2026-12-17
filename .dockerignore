@@ -1,0 +1,19 @@
+# only the app's source goes into the image
+*
+!LineLoom
+LineLoom/bin
+LineLoom/obj
+LineLoom/Properties/PublishProfiles
+LineLoom/*.user
+
+# secrets. appsettings.Local.json would also override the settings passed in from .env
+LineLoom/appsettings.Local.json
+LineLoom/appsettings.Development.json
+LineLoom/appsettings.Production.json
+**/.env
+
+# business data
+**/*.xlsx
+**/*.xls
+**/*.csv
+**/*.bak

@@ -23,6 +23,7 @@ public class OrderBookMasterVm
     public List<string> MainCategories { get; set; } = new();
     public List<string> Categories { get; set; } = new();
     public List<string> Factories { get; set; } = new();
+    public List<string> PlanColumnNames { get; set; } = new();
     public int MissingFromLines { get; set; }
     public bool CanEdit { get; set; }
     public List<string> Errors { get; set; } = new();
@@ -51,7 +52,9 @@ public class OrderBookMasterController : AppController
         ObMasterKind.MainCategory => "Main Category",
         ObMasterKind.Factory => "Factory",
         ObMasterKind.Segment => "Segment",
-        _ => "Location",
+        ObMasterKind.Location => "Location",
+        ObMasterKind.PlanColumn => "Plan Column",
+        _ => PlanMasters.All.First(x => x.Kind == k).Label,
     };
 
     /// <summary>Columns typed in for each kind, in order (also the order for paste-from-Excel).</summary>
@@ -62,12 +65,23 @@ public class OrderBookMasterController : AppController
         ObMasterKind.MainCategory => new[] { "Main Category", "Standard lead time" },
         ObMasterKind.Factory => new[] { "Factory", "Place" },
         ObMasterKind.Segment => new[] { "Segment" },
-        _ => new[] { "Location", "Factory" },
+        ObMasterKind.Location => new[] { "Location", "Factory" },
+        ObMasterKind.PlanColumn => new[] { "Plan Column", "Position" },
+        _ => new[] { Label(k) },
     };
 
     private async Task<Dictionary<string, int>> UsageAsync(OrderBookRegion r, ObMasterKind k)
     {
         var book = _db.OrderBook.Where(e => e.Region == r);
+        if (k == ObMasterKind.PlanColumn) return new(StringComparer.OrdinalIgnoreCase);
+        // the line plan lists are counted on the plan orders, not on the order book
+        if (PlanMasters.All.FirstOrDefault(x => x.Kind == k) is { Value: not null } plan)
+        {
+            var counted = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in await _db.PlanRows.AsNoTracking().Where(x => x.Line!.Region == r).ToListAsync())
+                foreach (var value in PlanMasters.Values(plan.Material, plan.Value(row))) counted[value] = counted.GetValueOrDefault(value) + 1;
+            return counted;
+        }
         IQueryable<string?> names = k switch
         {
             ObMasterKind.Model => book.Select(e => (string?)e.Model),
@@ -112,7 +126,7 @@ public class OrderBookMasterController : AppController
         var intl = await UsageAsync(OrderBookRegion.International, kind);
         var known = (await Of(kind).Select(m => m.Name).ToListAsync()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var used = sl.Keys.Concat(intl.Keys).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(n => kind == ObMasterKind.Model || !decimal.TryParse(n, NumberStyles.Any, CultureInfo.InvariantCulture, out _));
+            .Where(n => kind == ObMasterKind.Model || PlanMasters.All.Any(x => x.Kind == kind) || !decimal.TryParse(n, NumberStyles.Any, CultureInfo.InvariantCulture, out _));
         return new OrderBookMasterVm
         {
             Kind = kind, Q = q, ShowInactive = inactive, CanEdit = CanEdit,
@@ -122,16 +136,17 @@ public class OrderBookMasterController : AppController
             MissingFromLines = used.Count(n => !known.Contains(n)),
             MainCategories = await Of(ObMasterKind.MainCategory).Where(m => m.Active).OrderBy(m => m.Name).Select(m => m.Name).ToListAsync(),
             Categories = await Of(ObMasterKind.Category).Where(m => m.Active).OrderBy(m => m.Name).Select(m => m.Name).ToListAsync(),
+            PlanColumnNames = await Of(ObMasterKind.PlanColumn).Where(m => m.Active).OrderBy(m => m.CreatedAt).Select(m => m.Name).ToListAsync(),
             Factories = await Of(ObMasterKind.Factory).Where(m => m.Active).OrderBy(m => m.Name).Select(m => m.Name).ToListAsync(),
         };
     }
 
     private static string? Clean(string? s, int max) => string.IsNullOrWhiteSpace(s) ? null : (s.Trim().Length > max ? s.Trim()[..max] : s.Trim());
-    private static object Snap(OrderBookMaster m) => new { m.Kind, m.Name, m.Quality, m.Smv, m.SmvIntl, m.MainCategory, m.Category, m.CategoryNumber, m.LeadDays, m.Factory, m.Place, m.Active };
+    private static object Snap(OrderBookMaster m) => new { m.Kind, m.Name, m.Quality, m.Smv, m.SmvIntl, m.MainCategory, m.Category, m.CategoryNumber, m.LeadDays, m.Factory, m.Place, m.Formula, m.Active };
 
     [HttpPost("Save")]
     public async Task<IActionResult> Save(ObMasterKind kind, Guid? id, string? name, string? quality, decimal? smv, decimal? smvIntl, string? mainCategory,
-        string? category, int? categoryNumber, int? leadDays, string? factory, string? place, string? notes, bool active = true)
+        string? category, int? categoryNumber, int? leadDays, string? factory, string? place, string? notes, bool active = true, string? side = null, string? formula = null)
     {
         if (!CanEdit) return Forbid();
         var errors = new List<string>();
@@ -147,12 +162,27 @@ public class OrderBookMasterController : AppController
             m = await Of(kind).FirstOrDefaultAsync(x => x.Id == id);
             if (m is null) return NotFound();
         }
+        var typedFormula = kind == ObMasterKind.PlanColumn && !string.IsNullOrWhiteSpace(formula) ? formula.Trim() : null;
+        if (kind == ObMasterKind.PlanColumn && n != null)
+        {
+            var changing = PlanFormula.ChangeableName(n);
+            if (changing != null && typedFormula == null) errors.Add($"'{changing}' is already a column. Type a formula to change how it is calculated.");
+            else if (changing == null && PlanColumns.Headings.Contains(n, StringComparer.OrdinalIgnoreCase))
+                errors.Add($"'{n}' is already a column of the line plan. Only {string.Join(", ", PlanFormula.Changeable)} can be given a new formula.");
+            if (typedFormula?.Length > 300) errors.Add("The formula is too long (300 letters at most).");
+            else if (typedFormula != null)
+            {
+                var typedColumns = (await Of(kind).Where(x => x.Active && x.Formula == null && x.Id != (id ?? Guid.Empty)).Select(x => x.Name).ToListAsync())
+                    .Where(x => PlanFormula.ChangeableName(x) == null);
+                if (PlanFormula.Check(typedFormula, typedColumns) is { } wrong) errors.Add("Formula: " + wrong);
+            }
+        }
         if (errors.Count > 0)
         {
-            var vm = await BuildAsync(kind, null, false, 1, 50);
+            var vm =await BuildAsync(kind, null, false, 1, 50);
             var draft = m ?? new OrderBookMaster { Id = Guid.Empty, Kind = kind };
             draft.Name = name ?? ""; draft.Quality = quality; draft.Smv = smv; draft.SmvIntl = smvIntl; draft.MainCategory = mainCategory; draft.Category = category;
-            draft.CategoryNumber = categoryNumber; draft.LeadDays = leadDays; draft.Factory = factory; draft.Place = place; draft.Notes = notes; draft.Active = active;
+            draft.CategoryNumber = categoryNumber; draft.LeadDays = leadDays; draft.Factory = factory; draft.Place = place; draft.Notes = notes; draft.Formula = formula; draft.Active = active;
             vm.Editing = draft; vm.Errors = errors;
             return View("~/Views/OrderBook/Master.cshtml", vm);
         }
@@ -168,8 +198,10 @@ public class OrderBookMasterController : AppController
         m.CategoryNumber = kind is ObMasterKind.Model or ObMasterKind.Category ? categoryNumber : null;
         m.LeadDays = kind == ObMasterKind.MainCategory ? leadDays : null;
         m.Factory = kind == ObMasterKind.Location ? Clean(factory, 60) ?? OrderBookRules.FactoryOf(n) : null;
-        m.Place = kind == ObMasterKind.Factory ? Clean(place, 120) : null;
+        m.Place = kind == ObMasterKind.Factory ? Clean(place, 120)
+            : kind == ObMasterKind.PlanColumn && Clean(place, 100) is { } anchor ? (side == "before" ? "before:" : "after:") + anchor : null;
         m.Notes = Clean(notes, 200);
+        m.Formula = typedFormula;
         m.Active = active;
         _audit.Record("OrderBookMaster", m.Id.ToString(), $"{(isNew ? "Added" : "Updated")} order book master {Label(kind)} '{m.Name}'",
             isNew ? "Create" : "Update", before: before, after: Snap(m));
@@ -304,6 +336,11 @@ public class OrderBookMasterController : AppController
             Add(new OrderBookMaster { Kind = ObMasterKind.Factory, Name = f!, Place = KnownPlaces.GetValueOrDefault(f!) });
         foreach (var sg in OrderBookRules.Segments.Concat(lines.Select(l => l.Segment?.Trim() ?? "")).Distinct(StringComparer.OrdinalIgnoreCase))
             Add(new OrderBookMaster { Kind = ObMasterKind.Segment, Name = sg });
+        // the line plan lists: every value the plan orders use
+        var planRows = await _db.PlanRows.AsNoTracking().ToListAsync();
+        foreach (var plan in PlanMasters.All)
+            foreach (var value in planRows.SelectMany(r => PlanMasters.Values(plan.Material, plan.Value(r))).Distinct(StringComparer.OrdinalIgnoreCase))
+                if (have.Add((plan.Kind, value.ToUpperInvariant()))) { _db.OrderBookMasters.Add(new OrderBookMaster { Kind = plan.Kind, Name = value }); added++; }
         // locations saved before they had a factory
         foreach (var m in await _db.OrderBookMasters.Where(m => m.Kind == ObMasterKind.Location && m.Factory == null).ToListAsync())
         { m.Factory = OrderBookRules.FactoryOf(m.Name); added++; }

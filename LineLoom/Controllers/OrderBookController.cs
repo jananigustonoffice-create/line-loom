@@ -39,6 +39,9 @@ public class OrderBookVm
     /// <summary>Work queues (open lines only): key → (lines, pieces).</summary>
     public Dictionary<string, (int N, int Pcs)> Queues { get; set; } = new();
     public List<int> Years { get; set; } = new();
+    /// <summary>Month buttons: the year shown and order lines per month (1..12) on the chosen date type.</summary>
+    public int MonthYear { get; set; }
+    public int[] MonthCounts { get; set; } = new int[13];
     public List<string> Segments { get; set; } = new();
     public List<string> Categories { get; set; } = new();
     public List<string> Factories { get; set; } = new();
@@ -315,8 +318,22 @@ public class OrderBookController : AppController
             queues[key] = (n, pcs);
         }
         f.Focus = keepFocus; f.From = keepFrom; f.To = keepTo;
+        // month buttons: the year the range sits in (else this year), counted with every other filter
+        var monthYear = TryBound(f.From, false, out var fy) && TryBound(f.To, true, out var ty) && fy.Year == ty.Year ? fy.Year : Today.Year;
+        f.From = $"{monthYear:0000}-01"; f.To = $"{monthYear:0000}-12";
+        var mq = Filtered(region, f);
+        var dates = f.DateBy switch
+        {
+            "Rec" => await mq.Select(e => e.ReceivedDate).ToListAsync(),
+            "Prod" => await mq.Select(e => e.RequiredDate == null ? (DateOnly?)null : e.RequiredDate.Value.AddDays(-e.AdjustDays)).ToListAsync(),
+            _ => await mq.Select(e => e.RequiredDate).ToListAsync(),
+        };
+        var monthCounts = new int[13];
+        foreach (var d in dates) if (d is { } dd && dd.Year == monthYear) monthCounts[dd.Month]++;
+        f.From = keepFrom; f.To = keepTo;
         return View(new OrderBookVm
         {
+            MonthYear = monthYear, MonthCounts = monthCounts,
             Region = region, F = f, Page = paged, CanEdit = CanEdit,
             Columns = await ColumnsAsync(region, q),
             Totals = await TotalsAsync(q), Queues = queues,

@@ -1,0 +1,31 @@
+@model LineLoom.Controllers.CutPo
+@using System.Globalization
+@{
+    // one order of the cut plan as a card: the figure to act on is the big one
+    var r = Model.Row;
+    var inv = CultureInfo.InvariantCulture;
+    string D(DateOnly? d) => d is { } x && x != default ? x.ToString("dd-MMM", inv) : "–";
+    var left = Math.Max(0, r.Qty - r.CutQty);
+    var pct = r.Qty > 0 ? Math.Clamp((r.Qty - left) * 100 / r.Qty, 0, 100) : 0;
+    var fab = r.Fab?.Trim() ?? "";
+    var fabOk = fab.StartsWith("ok", StringComparison.OrdinalIgnoreCase);
+}
+<div class="po @(left == 0 ? "done" : "")">
+    <div class="po-top">
+        <div><small>MIE PO</small><b>@(string.IsNullOrWhiteSpace(r.MiePo) ? "No PO" : r.MiePo)</b></div>
+        @if (Model.LineName != null) { <a class="po-line" href="@Model.LineUrl" title="Open this line's Cut Plan">@Model.LineName</a> }
+        else if (!string.IsNullOrWhiteSpace(r.D365Po)) { <span class="po-d365">D365 @r.D365Po</span> }
+    </div>
+    <div class="po-what"><b>Model @r.Model</b> @r.Description@(string.IsNullOrWhiteSpace(r.Color) ? "" : " · Colour " + r.Color)</div>
+    <div class="po-cut">
+        <div><b>@(left == 0 ? "✓" : left.ToString("N0", inv))</b><span>@(left == 0 ? "all cut" : "pcs to cut")</span></div>
+        <div class="po-bar"><i style="width:@(pct)%"></i></div>
+        <small>@r.CutQty.ToString("N0", inv) of @r.Qty.ToString("N0", inv) cut</small>
+    </div>
+    <div class="po-dates">
+        <div><small>Input</small><b>@D(Model.Dates?.Input)</b></div>
+        <div><small>Output</small><b>@D(Model.Dates?.Output)</b></div>
+        <div><small>ETD</small><b>@D(r.Etd)</b></div>
+    </div>
+    <div class="po-fab @(fabOk ? "ok" : "")" title="@fab">@(fabOk ? "✓ Fabric OK" : "⚠ Fabric " + (fab == "" ? "pending" : fab))</div>
+</div>

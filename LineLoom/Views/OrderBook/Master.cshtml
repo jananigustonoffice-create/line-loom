@@ -1,4 +1,4 @@
-@model LineLoom.Controllers.OrderBookMasterVm
+﻿@model LineLoom.Controllers.OrderBookMasterVm
 @using LineLoom.Controllers
 @using LineLoom.Domain
 @{
@@ -98,13 +98,17 @@
                     case ObMasterKind.Factory:
                         <td>@m.Place</td>
                         break;
+                    case ObMasterKind.PlanColumn:
+                        var at = PlanColumns.Parse(m.Place);
+                        <td>@(PlanFormula.ChangeableName(m.Name) != null ? "Built-in column" : at.Anchor.Length == 0 ? "At the end" : (at.Before ? "Before " : "After ") + at.Anchor)@if (m.Formula != null) { <div class="small text-muted">= @m.Formula</div> }</td>
+                        break;
                     case ObMasterKind.Location:
                         <td>@(m.Factory ?? OrderBookRules.FactoryOf(m.Name))</td>
                         break;
                 }
                 <td class="ob-cmt" title="@m.Notes">@m.Notes</td>
-                <td class="calc text-end">@if (usedSl > 0) { <a href="@LinesUrl("SL", m.Name)">@usedSl.ToString("N0", inv)</a> } else { <span class="text-muted">0</span> }</td>
-                <td class="calc text-end">@if (usedIntl > 0) { <a href="@LinesUrl("International", m.Name)">@usedIntl.ToString("N0", inv)</a> } else { <span class="text-muted">0</span> }</td>
+                <td class="calc text-end">@if (PlanMasters.All.Any(x => x.Kind == Model.Kind)) { <span>@usedSl.ToString("N0", inv)</span> } else if (usedSl > 0) { <a href="@LinesUrl("SL", m.Name)">@usedSl.ToString("N0", inv)</a> } else { <span class="text-muted">0</span> }</td>
+                <td class="calc text-end">@if (PlanMasters.All.Any(x => x.Kind == Model.Kind)) { <span>@usedIntl.ToString("N0", inv)</span> } else if (usedIntl > 0) { <a href="@LinesUrl("International", m.Name)">@usedIntl.ToString("N0", inv)</a> } else { <span class="text-muted">0</span> }</td>
                 <td class="text-end text-nowrap">
                     @if (Model.CanEdit)
                     {
@@ -165,13 +169,33 @@
                     <div class="col-6"><label class="form-label small">Factory</label><input name="factory" list="obMfac" class="form-control form-control-sm" value="@e.Factory" maxlength="60" /></div>
                     <div class="col-12 small text-muted">Leave blank to use the first part of the location, e.g. "CON 3" → CON. Orders on this location get this factory.</div>
                 }
-                else
+                else if (Model.Kind == ObMasterKind.PlanColumn)
+                {
+                    var at = PlanColumns.Parse(e.Place);
+                    <div class="col-4"><label class="form-label small">Put it</label><select name="side" class="form-select form-select-sm"><option value="after">After</option><option value="before" selected="@at.Before">Before</option></select></div>
+                    <div class="col-8"><label class="form-label small">Which column</label><select name="place" class="form-select form-select-sm">
+                        <option value="">(at the end)</option>
+                        @foreach (var head in PlanColumns.Headings.Where(h => h != "Colour").Concat(Model.PlanColumnNames.Where(n => n != e.Name))) { <option value="@head" selected="@(at.Anchor == head)">@head</option> }
+                    </select></div>
+                    <div class="col-12 small text-muted">A new column of the SL and MM line plans. Type the heading as in your Excel sheet.</div>
+                    <div class="col-12"><label class="form-label small">Formula (leave empty to type the values by hand)</label><input name="formula" class="form-control form-control-sm font-monospace" value="@e.Formula" maxlength="300" placeholder="[Qnty] * [Sw mn]" autocomplete="off" /></div>
+                    <div class="col-12 small text-muted">
+                        Use + - * / ( ), numbers and these columns (capital letters matter): @foreach (var c in PlanFormula.Numbers.Concat(PlanFormula.Dates)) { <code class="me-1">[@c]</code> }
+                        <div class="mt-1">Dates: <code>[ETD] - 14</code> gives a date, <code>[ETD] - [Stock]</code> gives days.</div>
+                        <div class="mt-1">To change a built-in calculation, type its heading above: <b>@string.Join(", ", PlanFormula.Changeable)</b>. Untick Active to go back to the standard formula.</div>
+                    </div>
+                }
+                else if (Model.Kind == ObMasterKind.Segment)
                 {
                     <div class="col-12 small text-muted">The book within SL / MM: Main, Repair Kits, Rainwear, Winter, BD…</div>
                 }
+                else
+                {
+                    <div class="col-12 small text-muted">Offered in the @label box of a new line plan order.</div>
+                }
                 <div class="col-12"><label class="form-label small">Notes</label><input name="notes" class="form-control form-control-sm" value="@e.Notes" maxlength="200" /></div>
-                <div class="col-12"><input type="hidden" name="active" value="false" />
-                    <div class="form-check"><input class="form-check-input" type="checkbox" name="active" value="true" id="obMact" checked="@e.Active" /><label class="form-check-label small" for="obMact">Active (shown in the pick lists)</label></div></div>
+                <div class="col-12">
+                    <div class="form-check"><input class="form-check-input" type="checkbox" name="active" value="true" id="obMact" checked="@e.Active" /><label class="form-check-label small" for="obMact">Active (shown in the pick lists)</label></div><input type="hidden" name="active" value="false" /></div>
             </div>
             @if (Model.Kind == ObMasterKind.Model) { <div class="small text-muted mt-2">Changing a model here does not change existing orders; it is used for new orders.</div> }
         </div>

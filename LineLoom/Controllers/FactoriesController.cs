@@ -9,7 +9,7 @@ namespace LineLoom.Controllers;
 
 public class FactoryListVm
 {
-    public int[] Totals { get; set; } = new int[4];   // factories, lines, operators, product types
+    public int[] Totals { get; set; } = new int[4];   
     public Dictionary<Guid, int> Operators { get; set; } = new();
     public Dictionary<Guid, Dictionary<string, string>> Uom { get; set; } = new();
     public PagedResult<Factory> Page { get; set; } = new();
@@ -41,7 +41,7 @@ public class FactoryEditVm
     public List<Cluster> Clusters { get; set; } = new();
     public List<Line> Lines { get; set; } = new();
     public List<Holiday> Holidays { get; set; } = new();
-    public decimal[] ShiftHours { get; set; } = new decimal[7];   // index = DayOfWeek
+    public decimal[] ShiftHours { get; set; } = new decimal[7];   
     public List<MasterAttribute> ProductTypes { get; set; } = new();
     public HashSet<Guid> Allocated { get; set; } = new();
 }
@@ -90,6 +90,7 @@ public class FactoriesController : AppController
         var lines = _db.Lines.Where(l => fIds.Contains(l.FactoryId) && l.IsActive);
         return new[] { fIds.Count, await lines.CountAsync(), await lines.SumAsync(l => (int?)l.DefaultOperators) ?? 0, await _db.FactoryProductTypes.Where(x => fIds.Contains(x.FactoryId)).Select(x => x.ProductTypeId).Distinct().CountAsync() };
     }
+
 
     [HttpGet, RequirePermission(Permissions.MastersEdit)]
     public async Task<IActionResult> Edit(Guid? id)
@@ -150,6 +151,7 @@ public class FactoriesController : AppController
         if (mode == "remove")
         {
             var gone = existing.Where(e => productTypeIds.Contains(e.ProductTypeId)).ToList();
+            
             _db.FactoryProductTypes.RemoveRange(gone);
             _audit.Record("Factory", null, "Bulk removed product types", "UPDATE", $"{productTypeIds.Length} product type(s) from {factories.Count} factories");
             await _db.SaveChangesAsync(); this.Success($"Product types removed ({gone.Count} allocation(s)).");

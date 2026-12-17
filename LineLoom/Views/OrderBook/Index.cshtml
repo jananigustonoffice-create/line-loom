@@ -88,6 +88,26 @@
     <a class="btn btn-sm btn-link" href="@b?Tab=@f.Tab">Clear</a>
 </form>
 
+@{
+    var my = Model.MonthYear;
+    var byLabel = f.DateBy switch { "Rec" => "RECEIVED DATE", "Prod" => "After Adjust 28 days", _ => "REQ DATE" };
+}
+@* one click = that month's orders on the chosen date type; the date type and other filters stay as they are *@
+<nav class="ob-months" aria-label="Orders by month of @byLabel">
+    <span class="ob-m-by" title="Change it in the date type box above">by <b>@byLabel</b></span>
+    <a class="ob-m-y" href="@ChipUrl($"{my - 1}-01", $"{my - 1}-12", false, f.Tab)" title="Whole of @(my - 1)">‹</a>
+    <a class="ob-m-yr @(!f.Backlog && f.From == $"{my}-01" && f.To == $"{my}-12" ? "on" : "")" href="@ChipUrl($"{my}-01", $"{my}-12", false, f.Tab)" title="Whole of @my">@my</a>
+    <a class="ob-m-y" href="@ChipUrl($"{my + 1}-01", $"{my + 1}-12", false, f.Tab)" title="Whole of @(my + 1)">›</a>
+    @for (var m = 1; m <= 12; m++)
+    {
+        var ym = $"{my}-{m:00}"; var n = Model.MonthCounts[m];
+        <a class="ob-m @(!f.Backlog && f.From == ym && f.To == ym ? "on" : "") @(n == 0 ? "zero" : "") @(my == today.Year && m == today.Month ? "now" : "")"
+           href="@ChipUrl(ym, ym, false, f.Tab)" title="@(new DateOnly(my, m, 1).ToString("MMMM yyyy")): @n.ToString("N0") orders by @byLabel">
+            @(new DateOnly(my, m, 1).ToString("MMM"))<small>@n.ToString("N0")</small>
+        </a>
+    }
+</nav>
+
 <form method="post" id="bulk">
     @Html.AntiForgeryToken()<input type="hidden" name="returnUrl" value="@ret" />
     <div class="toolbar">

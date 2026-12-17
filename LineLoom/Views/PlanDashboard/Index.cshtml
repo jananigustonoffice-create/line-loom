@@ -1,0 +1,219 @@
+@model LineLoom.Controllers.PlanDashboardVm
+@using LineLoom.Controllers
+@using LineLoom.Domain
+@using System.Globalization
+@{
+    var book = Model.Region == OrderBookRegion.SL ? "SL" : "MM";
+    var slug = OrderBookRules.Slug(Model.Region);
+    var home = "/PlanDashboard/" + slug;
+    ViewData["Title"] = book + " planning dashboard";
+    var today = Model.Today;
+    var name = Model.Factory ?? "All " + book + " factories";
+    string D(DateOnly d) => d.ToString("dd MMM", CultureInfo.InvariantCulture);
+    string DY(DateOnly d) => d.ToString("dd MMM yy", CultureInfo.InvariantCulture);
+    string N(int n) => n.ToString("N0", CultureInfo.InvariantCulture);
+    string LineName(DashLine l) => Model.Factory == null ? l.Line.Factory + " " + l.Line.Name : l.Line.Name;
+    string PlanUrl(PlanLine l) => "/LinePlan/" + slug + "?line=" + l.Id;
+
+    var orders = Model.Lines.SelectMany(l => l.Orders).ToList();
+    var sewing = Model.Lines.Where(l => l.Sewing).ToList();
+    var late = orders.Where(o => o.Dates.Late).OrderByDescending(o => o.DaysLate).ToList();
+    var onTime = orders.Count == 0 ? 100 : (int)Math.Floor((orders.Count - late.Count) * 100.0 / orders.Count);
+    var material = orders.Where(o => o.Dates.Input <= today.AddDays(14) && o.Row.MaterialPending).OrderBy(o => o.Dates.Input).ToList();
+    var starting = orders.Where(o => o.Row.OutputQty == 0 && o.Dates.Input <= today.AddDays(7)).ToList();
+    var byLoad = sewing.OrderBy(l => l.Days(today)).ThenBy(l => l.Line.Name).ToList();
+    var freest = byLoad.FirstOrDefault();
+    var busiest = byLoad.LastOrDefault();
+    var freeSoon = byLoad.Where(l => l.Days(today) <= 30).ToList();
+    var worstLine = sewing.Where(l => l.Late > 0).OrderByDescending(l => l.Late).FirstOrDefault();
+    var longest = Math.Max(1, byLoad.Select(l => l.Days(today)).DefaultIfEmpty(1).Max());
+
+    var first = new DateOnly(today.Year, today.Month, 1);
+    var months = Enumerable.Range(0, 8).Select(i => first.AddMonths(i)).Select(m =>
+    {
+        var inMonth = orders.Where(o => o.Dates.Output.Year == m.Year && o.Dates.Output.Month == m.Month).ToList();
+        return (Month: m, Pcs: inMonth.Sum(o => o.Row.ToSew), Late: inMonth.Where(o => o.Dates.Late).Sum(o => o.Row.ToSew));
+    }).ToList();
+    var peak = Math.Max(1, months.Max(m => m.Pcs));
+    var beyond = orders.Where(o => o.Dates.Output >= first.AddMonths(8)).Sum(o => o.Row.ToSew);
+
+    string Pending(PlanRow r)
+    {
+        var list = new[] { ("Fabric", r.Fab), ("Sewing trims", r.SewingTrims), ("Zip", r.Zip), ("Thread", r.Thread), ("Packing", r.PackingTrims) }
+            .Where(x => (x.Item1 == "Fabric" && string.IsNullOrWhiteSpace(x.Item2)) || (!string.IsNullOrWhiteSpace(x.Item2) && !x.Item2!.Trim().StartsWith("ok", StringComparison.OrdinalIgnoreCase)))
+            .Select(x => x.Item1 + (string.IsNullOrWhiteSpace(x.Item2) ? " (not entered)" : ": " + (x.Item2!.Length > 40 ? x.Item2[..40] + "…" : x.Item2)));
+        return string.Join("; ", list);
+    }
+}
+<style>
+    body:has(.pd) .page-hero { display: none; }
+    .pd-top { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: .7rem; }
+    .pd-title { font-size: 1.25rem; font-weight: 800; margin-right: .8rem; }
+    .pd-fac { padding: .38rem 1rem; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-weight: 700; font-size: .85rem; text-decoration: none; color: inherit; }
+    .pd-fac.on { background: #0f766e; border-color: #0f766e; color: #fff; }
+    .pd-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .7rem; margin-bottom: .7rem; }
+    .pd-kpi, .pd-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 4px 14px rgba(15,23,42,.05); }
+    .pd-kpi { padding: .7rem .95rem; border-top: 4px solid var(--c); }
+    .pd-kpi span { display: block; font-size: .7rem; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; opacity: .6; }
+    .pd-kpi b { display: block; font-size: 1.7rem; font-weight: 800; line-height: 1.15; } .pd-kpi small { opacity: .7; }
+    .pd-card { padding: .85rem 1rem; margin-bottom: .7rem; }
+    .pd-card h6 { font-weight: 800; margin-bottom: .6rem; display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; } .pd-card h6 small { font-weight: 600; opacity: .6; }
+    .pd-acts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: .55rem; }
+    .pd-act { display: flex; gap: .7rem; border: 1px solid var(--line); border-left: 5px solid var(--c); border-radius: 12px; padding: .55rem .8rem; text-decoration: none; color: inherit; }
+    a.pd-act:hover { background: rgba(100,116,139,.07); color: inherit; }
+    .pd-act i { font-style: normal; font-size: 1.2rem; } .pd-act b { display: block; font-size: .88rem; } .pd-act small { display: block; opacity: .75; line-height: 1.3; }
+    .pd-two { display: grid; grid-template-columns: 1.25fr 1fr; gap: .7rem; } .pd-two > * { min-width: 0; }
+    .pd-load { display: grid; grid-template-columns: minmax(90px, max-content) 1fr max-content; gap: .35rem .7rem; align-items: center; font-size: .8rem; }
+    .pd-load a { font-weight: 700; text-decoration: none; color: inherit; white-space: nowrap; }
+    .pd-bar { height: 14px; background: rgba(100,116,139,.14); border-radius: 4px; overflow: hidden; } .pd-bar i { display: block; height: 100%; border-radius: 0 4px 4px 0; background: #0d9488; }
+    .pd-note { white-space: nowrap; opacity: .85; } .pd-note b { color: #b91c1c; }
+    .pd-cols { display: flex; gap: 10px; align-items: flex-end; height: 210px; border-bottom: 1px solid var(--line); }
+    .pd-col { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; font-size: .72rem; font-weight: 700; }
+    .pd-col div { width: min(100%, 46px); display: flex; flex-direction: column; gap: 2px; justify-content: flex-end; }
+    .pd-col .ok { background: #0d9488; } .pd-col .bad { background: #dc2626; } .pd-col div span:first-child { border-radius: 4px 4px 0 0; }
+    .pd-axis { display: flex; gap: 10px; font-size: .72rem; opacity: .7; text-align: center; } .pd-axis span { flex: 1; }
+    .pd-leg { display: inline-flex; align-items: center; gap: .3rem; font-size: .74rem; font-weight: 700; } .pd-leg i { width: 11px; height: 11px; border-radius: 3px; background: var(--c); }
+    .pd-scroll { overflow: auto; max-height: 340px; } .pd-scroll table { font-size: .8rem; white-space: nowrap; } .pd-scroll th { position: sticky; top: 0; background: var(--surface); }
+    .pd-scroll td.wrap { white-space: normal; min-width: 200px; }
+    .pd-chip { display: inline-block; border-radius: 999px; padding: .05rem .55rem; font-size: .72rem; font-weight: 800; background: #fee2e2; color: #991b1b; }
+    @@media (max-width: 1200px) { .pd-two { grid-template-columns: 1fr; } .pd-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @@media (max-width: 700px) { .pd-kpis { grid-template-columns: 1fr 1fr; } }
+</style>
+
+<div class="pd">
+    <div class="pd-top">
+        <span class="pd-title">@book Planning Dashboard</span>
+        @foreach (var f in Model.Factories) { <a class="pd-fac @(f == Model.Factory ? "on" : "")" href="@(home)?factory=@Uri.EscapeDataString(f)">@f</a> }
+        <a class="pd-fac @(Model.Factory == null ? "on" : "")" href="@(home)?factory=all">All factories</a>
+        <span class="flex-grow-1"></span>
+        <a class="btn btn-sm btn-success" href="/Placement/@slug">📍 Where to place an order</a>
+    <a class="btn btn-sm btn-outline-success" href="/Capacity/@slug">📅 Capacity calendar</a>
+        @if (Model.Lines.Count > 0) { <a class="btn btn-sm btn-primary" href="/PlanBoard/@slug@(Model.Factory != null ? "?factory=" + Uri.EscapeDataString(Model.Factory) : "")">▦ Line level board</a> }
+        <a class="btn btn-sm btn-outline-secondary" href="/LinePlan/@slug@(Model.Lines.Count > 0 && Model.Factory != null ? "?line=" + Model.Lines.OrderBy(l => l.Line.Name).First().Line.Id : "")">Open line plan ›</a>
+    </div>
+
+    @if (Model.Lines.Count == 0)
+    {
+        <div class="alert alert-info">No lines in the @book plan yet.</div>
+    }
+    else
+    {
+        <div class="pd-kpis">
+            <div class="pd-kpi" style="--c:#4f46e5"><span>Open orders</span><b>@N(orders.Count)</b><small>@sewing.Count sewing lines</small></div>
+            <div class="pd-kpi" style="--c:#0f766e"><span>Pieces to sew</span><b>@N(orders.Sum(o => o.Row.ToSew))</b><small>@N(starting.Sum(o => o.Row.ToSew)) start in 7 days</small></div>
+            <div class="pd-kpi" style="--c:@(onTime >= 90 ? "#16a34a" : onTime >= 75 ? "#d97706" : "#dc2626")"><span>On time to ETD</span><b>@onTime%</b><small>@(onTime >= 90 ? "✓ Good" : onTime >= 75 ? "⚠ Watch" : "✕ Needs action")</small></div>
+            <div class="pd-kpi" style="--c:#dc2626"><span>Late orders</span><b>@N(late.Count)</b><small>@N(late.Sum(o => o.Row.ToSew)) pcs</small></div>
+            <div class="pd-kpi" style="--c:#d97706"><span>Material to chase</span><b>@N(material.Count)</b><small>orders starting within 14 days</small></div>
+        </div>
+
+        <div class="pd-card">
+            <h6>Decisions for today <small>@name · worked out from the line plan</small></h6>
+            <div class="pd-acts">
+                @if (worstLine != null && freest != null && freest != worstLine)
+                {
+                    <a class="pd-act" style="--c:#dc2626" href="@PlanUrl(worstLine.Line)"><i>🔁</i><span><b>Rebalance @LineName(worstLine)</b><small>@worstLine.Late late orders on this line. @LineName(freest) finishes first (@(freest.Until is { } u ? DY(u) : "free now")): check which orders it can take.</small></span></a>
+                }
+                @if (late.Count > 0)
+                {
+                    var w = late[0];
+                    <a class="pd-act" style="--c:#dc2626" href="@PlanUrl(w.Line)"><i>⏰</i><span><b>Tell the buyer about the worst delay</b><small>Model @w.Row.Model, PO @(w.Row.MiePo ?? "-"): @w.DaysLate days late (ETD @DY(w.Row.Etd!.Value), stock @DY(w.Dates.Stock)).</small></span></a>
+                }
+                @if (material.Count > 0)
+                {
+                    <a class="pd-act" style="--c:#d97706" href="#pd-material"><i>🧵</i><span><b>Chase material for @material.Count orders</b><small>First input @D(material[0].Dates.Input): model @material[0].Row.Model. @N(material.Sum(o => o.Row.ToSew)) pcs could stop.</small></span></a>
+                }
+                @if (freeSoon.Count > 0)
+                {
+                    <a class="pd-act" style="--c:#2563eb" href="@PlanUrl(freeSoon[0].Line)"><i>📥</i><span><b>@freeSoon.Count line(s) run out of work within 30 days</b><small>@string.Join(", ", freeSoon.Take(5).Select(LineName)). Load new orders now.</small></span></a>
+                }
+                @if (busiest != null && freest != null && busiest.Days(today) - freest.Days(today) > 60)
+                {
+                    <a class="pd-act" style="--c:#7c3aed" href="@PlanUrl(busiest.Line)"><i>⚖️</i><span><b>Uneven load: @((busiest.Days(today) - freest.Days(today)) / 7) weeks apart</b><small>@LineName(busiest) is booked to @DY(busiest.Until!.Value); @LineName(freest) to @(freest.Until is { } u2 ? DY(u2) : "today"). Give new orders to the lighter line.</small></span></a>
+                }
+                @if (late.Count == 0 && material.Count == 0 && freeSoon.Count == 0)
+                {
+                    <div class="pd-act" style="--c:#16a34a"><i>✓</i><span><b>Nothing urgent</b><small>No late orders, no material to chase and every line has work for 30 days.</small></span></div>
+                }
+            </div>
+        </div>
+
+        <div class="pd-two">
+            <div class="pd-card">
+                <h6>Line load <small>weeks of work booked, lightest first</small></h6>
+                <div class="pd-load">
+                    @foreach (var l in byLoad)
+                    {
+                        <a href="@PlanUrl(l.Line)">@LineName(l)</a>
+                        <div class="pd-bar" title="@LineName(l): @N(l.Pcs) pcs, booked to @(l.Until is { } t ? DY(t) : "today")"><i style="width:@(l.Days(today) * 100 / longest)%"></i></div>
+                        <span class="pd-note">@(l.Days(today) / 7) wk · @(l.Until is { } until ? DY(until) : "free")@if (l.Late > 0) { <b> · @l.Late late</b> }</span>
+                    }
+                </div>
+            </div>
+            <div class="pd-card">
+                <h6>Output by month <small>pieces of orders finishing</small>
+                    <span class="flex-grow-1"></span>
+                    <span class="pd-leg" style="--c:#0d9488"><i></i>On time</span><span class="pd-leg" style="--c:#dc2626"><i></i>Late</span></h6>
+                <div class="pd-cols">
+                    @foreach (var m in months)
+                    {
+                        <div class="pd-col" title="@m.Month.ToString("MMMM yyyy", CultureInfo.InvariantCulture): @N(m.Pcs) pcs, @N(m.Late) late">
+                            <em class="fst-normal">@(m.Pcs == 0 ? "" : m.Pcs >= 1000 ? (m.Pcs / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + "k" : m.Pcs.ToString())</em>
+                            <div style="height:@((m.Pcs * 175 / peak).ToString(CultureInfo.InvariantCulture))px">
+                                @if (m.Late > 0) { <span class="bad" style="flex:@m.Late.ToString(CultureInfo.InvariantCulture)"></span> }
+                                @if (m.Pcs - m.Late > 0) { <span class="ok" style="flex:@((m.Pcs - m.Late).ToString(CultureInfo.InvariantCulture))"></span> }
+                            </div>
+                        </div>
+                    }
+                </div>
+                <div class="pd-axis">@foreach (var m in months) { <span>@m.Month.ToString("MMM yy", CultureInfo.InvariantCulture)</span> }</div>
+                @if (beyond > 0) { <div class="small text-muted mt-1">@N(beyond) more pieces finish after these months.</div> }
+            </div>
+        </div>
+
+        <div class="pd-two">
+            <div class="pd-card">
+                <h6>Late orders <small>worst first@(late.Count > 25 ? " · showing 25 of " + late.Count : "")</small></h6>
+                <div class="pd-scroll"><table class="table table-sm table-hover mb-0">
+                    <thead><tr><th>Line</th><th>Model</th><th>MIE PO</th><th class="text-end">To sew</th><th>ETD</th><th>Stock</th><th>Late</th></tr></thead>
+                    <tbody>
+                    @foreach (var o in late.Take(25))
+                    {
+                        <tr><td><a href="@PlanUrl(o.Line)">@(Model.Factory == null ? o.Line.Factory + " " : "")@o.Line.Name</a></td><td><b>@o.Row.Model</b></td><td>@o.Row.MiePo</td><td class="text-end">@N(o.Row.ToSew)</td><td>@DY(o.Row.Etd!.Value)</td><td>@DY(o.Dates.Stock)</td><td><span class="pd-chip">@o.DaysLate d</span></td></tr>
+                    }
+                    @if (late.Count == 0) { <tr><td colspan="7" class="text-muted">No late orders.</td></tr> }
+                    </tbody>
+                </table></div>
+            </div>
+            <div class="pd-card" id="pd-material">
+                <h6>Material to chase <small>input within 14 days@(material.Count > 25 ? " · showing 25 of " + material.Count : "")</small></h6>
+                <div class="pd-scroll"><table class="table table-sm table-hover mb-0">
+                    <thead><tr><th>Input</th><th>Line</th><th>Model</th><th>Waiting for</th></tr></thead>
+                    <tbody>
+                    @foreach (var o in material.Take(25))
+                    {
+                        <tr><td><b>@D(o.Dates.Input)</b></td><td><a href="@PlanUrl(o.Line)">@(Model.Factory == null ? o.Line.Factory + " " : "")@o.Line.Name</a></td><td>@o.Row.Model</td><td class="wrap">@Pending(o.Row)</td></tr>
+                    }
+                    @if (material.Count == 0) { <tr><td colspan="4" class="text-muted">All material is in for the coming 14 days.</td></tr> }
+                    </tbody>
+                </table></div>
+            </div>
+        </div>
+
+        @if (Model.Factory == null)
+        {
+            <div class="pd-card">
+                <h6>Factory comparison</h6>
+                <div class="pd-scroll"><table class="table table-sm table-hover mb-0">
+                    <thead><tr><th>Factory</th><th class="text-end">Lines</th><th class="text-end">Open orders</th><th class="text-end">Pieces to sew</th><th class="text-end">Late</th><th class="text-end">On time</th><th class="text-end">Average weeks booked</th></tr></thead>
+                    <tbody>
+                    @foreach (var g in Model.Lines.GroupBy(l => l.Line.Factory).OrderBy(g => g.Key))
+                    {
+                        var count = g.Sum(l => l.Orders.Count); var bad = g.Sum(l => l.Late); var sew = g.Where(l => l.Sewing).ToList();
+                        <tr><td><a href="@(home)?factory=@Uri.EscapeDataString(g.Key)"><b>@g.Key</b></a></td><td class="text-end">@sew.Count</td><td class="text-end">@N(count)</td><td class="text-end">@N(g.Sum(l => l.Pcs))</td><td class="text-end">@N(bad)</td><td class="text-end">@(count == 0 ? 100 : (count - bad) * 100 / count)%</td><td class="text-end">@(sew.Count == 0 ? "-" : (sew.Average(l => l.Days(today)) / 7).ToString("0", CultureInfo.InvariantCulture))</td></tr>
+                    }
+                    </tbody>
+                </table></div>
+            </div>
+        }
+    }
+</div>

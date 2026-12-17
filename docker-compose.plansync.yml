@@ -1,0 +1,18 @@
+# Adds the production plan Excel sync. Run only ONE app with the sync on for a database.
+#   docker compose -f docker-compose.yml -f docker-compose.plansync.yml up -d --build
+services:
+  sewplan:
+    environment:
+      PlanSync__Enabled: "true"
+      PlanSync__Apply: "${PLANSYNC_APPLY:-false}"
+      PlanSync__Path: /data/plan
+    volumes:
+      - plan-share:/data/plan:ro
+
+volumes:
+  plan-share:
+    driver: local
+    driver_opts:
+      type: cifs
+      device: "//192.168.46.5/common2/DISPLAYONLY/Ppd/INDIKAB/PRODUCTION PLAN - SL"
+      o: "addr=192.168.46.5,username=${SHARE_USER:?Set SHARE_USER in the .env file},password=${SHARE_PASSWORD:?Set SHARE_PASSWORD in the .env file},vers=3.0,ro,iocharset=utf8"

@@ -1,0 +1,1035 @@
+﻿@model LineLoom.Controllers.LinePlanVm
+@using LineLoom.Domain
+@using System.Globalization
+@{
+    var book = Model.Region == OrderBookRegion.SL ? "SL" : "MM";
+    var slug = OrderBookRules.Slug(Model.Region);
+    var home = "/LinePlan/" + slug;
+    ViewData["Title"] = book + " line plan";
+    var line = Model.Line;
+    var e = Model.Editing;
+    // choosing another factory or line stays on the Cut Plan tab
+    var keepTab = Model.CutPlan ? "&tab=cut" : "";
+    // an empty date (a finished order whose sheet left that date empty) shows empty
+    string D(DateOnly? d) => d is { } x && x != default ? x.ToString("dd-MMM", CultureInfo.InvariantCulture) : "";
+    string N(decimal? v) => v?.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
+    var edit = Model.CanEdit && !Model.History;
+    // only the priority red is a little lighter on screen; the Excel download keeps the sheet's red
+    string? Shade(string? key) => key == "Prio" ? "#f77070" : PlanTags.Colour(key);
+    var now0 = DateOnly.FromDateTime(DateTime.Today);
+    // material boxes grow with their text: a reference number (R…) is never cut off
+    int CodeWidth(string? v) => Math.Max(7, (int)Math.Ceiling((v?.Length ?? 0) * 1.12) + 3);
+    var typedColumns = Model.Columns.Where(c => c.Formula == null).ToList();
+    var open = Model.History ? new List<PlanRow>() : Model.Rows;
+    string Cat(PlanRow r) => string.IsNullOrWhiteSpace(r.Description) ? "NO DESCRIPTION" : r.Description.Trim().ToUpperInvariant();
+    int Styles(IEnumerable<PlanRow> rows) => rows.Select(r => r.Model.Trim()).Where(m => m.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+    var lateRows = open.Where(r => Model.Dates.TryGetValue(r.Id, out var d) && d.Late).ToList();
+    var worst = lateRows.Select(r => Model.Dates[r.Id].Stock.DayNumber - r.Etd!.Value.DayNumber).DefaultIfEmpty(0).Max();
+    var matRows = open.Where(r => Model.Dates.TryGetValue(r.Id, out var d) && d.Input <= now0.AddDays(14) && r.MaterialPending).ToList();
+    var startRows = open.Where(r => r.OutputQty == 0 && Model.Dates.TryGetValue(r.Id, out var d) && d.Input <= now0.AddDays(7)).ToList();
+}
+<style>
+    body:has(.lp-page) .page-hero { display: none; }
+    .lp-strip { display: flex; gap: .5rem; align-items: stretch; overflow-x: auto; padding: 2px 2px .3rem; margin-bottom: .35rem; white-space: nowrap; }
+    .lp-kpi { flex: 0 0 auto; background: var(--c); color: #fff; border-radius: 10px; padding: .4rem .95rem; line-height: 1.3; min-width: 112px; }
+    .lp-kpi small { display: block; font-size: .72rem; font-weight: 800; text-transform: uppercase; opacity: .85; } .lp-kpi b { font-size: 1.3rem; font-weight: 800; }
+    .lp-cat { flex: 0 0 auto; text-align: left; line-height: 1.3; min-width: 140px; background: var(--surface); color: inherit; border: 1px solid var(--line); border-left: 5px solid #4f46e5; border-radius: 10px; padding: .4rem .8rem; box-shadow: 0 2px 0 rgba(15,23,42,.12); cursor: pointer; }
+    .lp-cat:hover { border-color: #4f46e5; } .lp-cat.on { outline: 2px solid #4f46e5; background: color-mix(in srgb, #4f46e5 12%, var(--surface)); }
+    .lp-cat b { display: block; font-size: .78rem; font-weight: 800; opacity: .85; max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
+    .lp-cat strong { font-size: 1.15rem; } .lp-cat small { font-size: .76rem; opacity: .7; }
+    .lp-top { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: .6rem; }
+    .lp-title { font-size: 1.25rem; font-weight: 800; letter-spacing: -.02em; margin-right: .8rem; }
+    .lp-fac { padding: .38rem 1rem; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-weight: 700; font-size: .85rem; text-decoration: none; color: inherit; }
+    .lp-fac small { font-weight: 600; opacity: .65; margin-left: .35rem; }
+    .lp-fac.on { background: #0f766e; border-color: #0f766e; color: #fff; }
+    .lp-lines { display: flex; gap: .45rem; overflow-x: auto; padding: 2px 2px .45rem; margin-bottom: .5rem; }
+    .lp-line { flex: 0 0 auto; min-width: 112px; padding: .4rem .7rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-decoration: none; color: inherit; }
+    .lp-line b { display: block; font-size: .84rem; white-space: nowrap; } .lp-line small { display: block; font-size: .7rem; opacity: .7; white-space: nowrap; }
+    .lp-line .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #10b981; margin-right: .3rem; }
+    .lp-line .dot.bad { background: #ef4444; }
+    .lp-line.on { border-color: #0f766e; box-shadow: 0 0 0 2px rgba(15,118,110,.35); background: rgba(20,184,166,.09); }
+    .lp-act { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; margin-bottom: .6rem; }
+    .lp-tile { display: flex; gap: .75rem; align-items: center; text-align: left; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: inherit; padding: .55rem .85rem; box-shadow: 0 3px 10px rgba(15,23,42,.05); }
+    button.lp-tile:hover { transform: translateY(-1px); border-color: var(--c); } .lp-tile.on { outline: 3px solid var(--c); }
+    .lp-tile > i { flex: 0 0 52px; height: 52px; border-radius: 14px; display: flex; align-items: center; justify-content: center; font-style: normal; font-size: 1.35rem; font-weight: 800; color: #fff; background: var(--c); }
+    .lp-tile b { display: block; font-size: .92rem; font-weight: 800; } .lp-tile small { display: block; font-size: .74rem; opacity: .75; line-height: 1.25; }
+    .lp-load { height: 4px; border-radius: 4px; background: rgba(100,116,139,.2); margin-top: .25rem; } .lp-load em { display: block; height: 100%; border-radius: 4px; background: #0f766e; }
+    .lp-first { font-size: .62rem; font-weight: 800; background: #dcfce7; color: #166534; border-radius: 999px; padding: 0 .4rem; margin-left: .3rem; }
+    .lp-bar { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; margin-bottom: .45rem; }
+    .lp-bar .form-control { width: 240px; }
+    .lp-wrap { overflow: auto; max-height: max(380px, calc(100vh - 285px)); border-radius: 14px; }
+    .lp-table { white-space: nowrap; font-size: .82rem; border-collapse: separate; border-spacing: 0; }
+    .lp-table th, .lp-table td { padding: .42rem .6rem; }
+    .lp-table thead th { position: sticky; top: 0; z-index: 3; background: #1e293b !important; color: #fff !important; font-size: .72rem; font-weight: 700; text-transform: none; letter-spacing: 0; border: 0; }
+    .lp-table thead th.g-date { background: #0f766e !important; } .lp-table thead th.g-mat { background: #92400e !important; } .lp-table thead th.g-prog { background: #3730a3 !important; }
+    .lp-table.lp-key th, .lp-table.lp-key td { padding-left: .3rem; padding-right: .3rem; }
+    .lp-table.lp-key { font-size: .78rem; }
+    .lp-table tr > :last-child { position: sticky; right: 0; z-index: 1; background: var(--surface); box-shadow: -6px 0 8px -6px rgba(15,23,42,.25); }
+    .lp-table thead tr > :last-child { z-index: 4; }
+    .lp-key td:nth-child(10) { max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+    .lp-table tbody tr:nth-child(even) td { background: rgba(100,116,139,.06); }
+    .lp-table tbody tr:hover td { background: rgba(20,184,166,.12); }
+    .lp-table td { border-bottom: 1px solid var(--line); vertical-align: middle; }
+    .lp-key .x { display: none; }
+    .lp-model { font-weight: 800; } .lp-model a { text-decoration: none; margin-right: .35rem; }
+    .lp-num { text-align: right; font-variant-numeric: tabular-nums; }
+    .lp-table input.form-control { font-size: .8rem; padding: .05rem .45rem; min-width: 0; height: 28px; border-radius: 8px; }
+    .lp-table input.lp-w { width: 92px; }
+    .lp-table input.lp-code { max-width: none; box-sizing: content-box; padding: 0 .35rem; font-variant-numeric: tabular-nums; }
+    .lp-table textarea.lp-long { width: 40ch; font-size: .76rem; padding: .15rem .4rem; border-radius: 8px; white-space: pre-wrap; overflow-wrap: break-word; resize: vertical; }
+    .lp-table textarea.m-wait { background: #fef3c7; color: #92400e; border-color: #fcd34d; } .lp-table textarea.m-ok { background: #dcfce7; color: #166534; border-color: #86efac; }
+    .lp-table input.lp-q { width: 62px; text-align: right; } .lp-table input.lp-m { width: 54px; text-align: center; padding: 0 .2rem; } .lp-n { width: 190px; }
+    .lp-table input.m-ok { background: #dcfce7; color: #166534; border-color: #86efac; font-weight: 700; }
+    .lp-table input.m-wait { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+    .lp-prog { height: 4px; border-radius: 4px; background: rgba(100,116,139,.2); margin-top: 3px; }
+    .lp-prog i { display: block; height: 100%; border-radius: 4px; background: #4f46e5; }
+    .lp-chip { display: inline-block; padding: .1rem .6rem; border-radius: 999px; font-size: .72rem; font-weight: 700; }
+    .lp-chip.late { background: #fee2e2; color: #991b1b; } .lp-chip.sew { background: #e0e7ff; color: #3730a3; } .lp-chip.plan { background: #f1f5f9; color: #475569; } .lp-chip.done { background: #dcfce7; color: #166534; }
+    .lp-table tbody tr.mat td { background: #fffbeb; color: #1f2937; } .lp-table tbody tr.late td { background: #fef2f2; color: #1f2937; }
+    .lp-table tr.late td.lp-stock { color: #b91c1c; font-weight: 800; }
+    .lp-chip.mat { background: #fef3c7; color: #92400e; } .lp-chip.ok { background: #dcfce7; color: #166534; }
+    .lp-table tr[draggable=true] { cursor: grab; } .lp-table tr.drag { opacity: .4; }
+    .lp-form .form-control { font-size: .8rem; }
+    .lp-form label { font-size: .72rem; width: 140px; }
+    .lp-fx { width: 64px; text-align: center; font-weight: 700; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: inherit; }
+    .lp-legend { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .65rem; }
+    .lp-legend > b { font-size: .8rem; }
+    .lp-legend button { background: var(--c); color: #000; border: 1px solid rgba(0,0,0,.3); border-radius: 999px; padding: .35rem .95rem; font-size: .82rem; font-weight: 800; cursor: pointer;
+        box-shadow: 0 3px 0 rgba(0,0,0,.28); transition: transform .1s, box-shadow .1s, filter .1s; }
+    .lp-legend button:hover { transform: translateY(-1px); box-shadow: 0 4px 0 rgba(0,0,0,.28); filter: brightness(1.07); }
+    .lp-legend button:active { transform: translateY(3px); box-shadow: none; }
+    .lp-legend button:focus-visible { outline: 3px solid #4f46e5; outline-offset: 2px; }
+    .lp-legend button.on { transform: translateY(2px); box-shadow: 0 1px 0 rgba(0,0,0,.28); outline: 3px solid #111827; outline-offset: 1px; }
+    .lp-legend button.on::before { content: "✓ "; }
+    .lp-legend button.lp-all { background: #fff; }
+    .lp-legend button[hidden] { display: none; }
+    /* the order's cells (Colour to Qnty) are filled as in the sheet */
+    .lp-table tbody tr[data-tag]:not([data-tag=""]) td.lp-fill { background: var(--tag) !important; color: #000; }
+    .lp-table tbody tr[data-tag]:not([data-tag=""]) td.lp-fill a { color: #000; }
+    .lp-table select.lp-tag { width: 38px; height: 28px; border-radius: 8px; border: 1px solid var(--line); background: var(--tag, var(--surface)); color: transparent; cursor: pointer; }
+    .lp-table select.lp-tag option { color: #111; background: #fff; }
+    .lp-hol { border: 1px solid var(--line); border-radius: 18px; background: var(--surface); overflow: hidden; margin-bottom: .8rem; box-shadow: 0 10px 28px rgba(15,23,42,.08); }
+    .lp-hol-head { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; padding: .9rem 1.1rem; color: #fff; background: linear-gradient(120deg, #0f766e, #4f46e5); }
+    .lp-hol-head h5 { margin: 0; font-weight: 800; color: #fff; } .lp-hol-head small { opacity: .85; }
+    .lp-next { display: flex; gap: .5rem; flex-wrap: wrap; margin-left: auto; }
+    .lp-next div { display: flex; gap: .55rem; align-items: center; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.25); border-radius: 12px; padding: .35rem .7rem; }
+    .lp-next strong { font-size: 1.35rem; line-height: 1; text-align: center; } .lp-next strong em { display: block; font-size: .62rem; font-style: normal; text-transform: uppercase; }
+    .lp-next span { font-size: .74rem; line-height: 1.25; max-width: 160px; } .lp-next span b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .lp-month[hidden] { display: none; }
+    .lp-hol-add { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; padding: .6rem 1.1rem; border-bottom: 1px solid var(--line); }
+    .lp-hol-add .form-control, .lp-hol-add .form-select { font-size: .82rem; width: auto; }
+    .lp-key-dot { display: inline-flex; align-items: center; gap: .35rem; font-size: .76rem; font-weight: 700; }
+    .lp-key-dot i { width: 12px; height: 12px; border-radius: 50%; background: var(--c); }
+    .lp-cal { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: .9rem; padding: 1rem 1.1rem; max-height: 62vh; overflow: auto; }
+    .lp-month { border: 1px solid var(--line); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; background: var(--surface); box-shadow: 0 3px 10px rgba(15,23,42,.06); }
+    .lp-month-head { display: flex; justify-content: space-between; align-items: center; padding: .5rem .8rem; background: rgba(79,70,229,.09); border-bottom: 1px solid var(--line); }
+    .lp-month-head b { font-size: .92rem; font-weight: 800; } .lp-month-head b em { font-style: normal; font-weight: 600; opacity: .55; margin-left: .3rem; }
+    .lp-month-head span { font-size: .68rem; font-weight: 800; background: #fee2e2; color: #b91c1c; border-radius: 999px; padding: .1rem .55rem; }
+    .lp-days { display: grid; grid-template-columns: repeat(7, 1fr); justify-items: center; row-gap: 3px; padding: .5rem .6rem; font-size: .76rem; }
+    .lp-days span { width: 27px; height: 27px; line-height: 27px; text-align: center; border-radius: 50%; }
+    .lp-days .w { height: 20px; line-height: 20px; font-size: .66rem; font-weight: 800; opacity: .5; text-transform: uppercase; } .lp-days .sun { color: #dc2626; font-weight: 700; }
+    .lp-days .off { background: #ef4444; color: #fff; font-weight: 800; box-shadow: 0 3px 8px rgba(239,68,68,.45); }
+    .lp-days .ev { background: #fbbf24; color: #422006; font-weight: 800; box-shadow: 0 3px 8px rgba(251,191,36,.45); }
+    .lp-days .today { outline: 2px solid #0f766e; outline-offset: 1px; font-weight: 800; }
+    .lp-month ul { list-style: none; margin: auto 0 0; padding: .35rem .6rem .55rem; border-top: 1px dashed var(--line); font-size: .74rem; }
+    .lp-month li { display: flex; gap: .45rem; align-items: center; padding: .12rem 0; }
+    .lp-month li strong { flex: 0 0 24px; text-align: center; border-radius: 7px; background: #fee2e2; color: #b91c1c; } .lp-month li.open strong { background: #fef3c7; color: #92400e; }
+    .lp-month li form button { border: 0; background: none; color: #dc2626; padding: 0 .2rem; opacity: 0; } .lp-month li:hover form button, .lp-month li form button:focus { opacity: 1; }
+    .lp-month li.none { opacity: .5; justify-content: center; }
+    /* the colour is the row's fill, as in the sheet: no column of its own (the cell only holds the value for the row window) */
+    .lp-table th.lp-nocol, .lp-table td.lp-nocol { display: none; }
+    .lp-table tbody tr[data-id] { cursor: pointer; }
+    .lp-table tbody input.form-control, .lp-table tbody textarea.form-control, .lp-table tbody select.lp-tag { pointer-events: none; border-color: transparent; box-shadow: none; appearance: none; resize: none; }
+    .lp-table tbody select.lp-tag { background: transparent !important; }
+    .lp-table tbody input.form-control:not(.m-ok):not(.m-wait), .lp-table tbody textarea.form-control:not(.m-ok):not(.m-wait) { background: transparent; color: inherit; }
+    .lp-pop { width: min(980px, 96vw); max-height: 92vh; padding: 0; border: 0; border-radius: 22px; background: var(--surface); color: inherit; box-shadow: 0 30px 90px rgba(15,23,42,.4); overflow: hidden; }
+    .lp-pop::backdrop { background: rgba(15,23,42,.55); backdrop-filter: blur(4px); }
+    .lp-pop[open] { display: flex; flex-direction: column; animation: lpIn .18s ease-out; }
+    @@keyframes lpIn { from { opacity: 0; transform: translateY(14px) scale(.98); } }
+    .lp-pop-head { padding: 1rem 1.3rem .9rem; color: #fff; background: radial-gradient(circle at 85% -30%, rgba(255,255,255,.35), transparent 55%), linear-gradient(120deg, #0f766e, #4f46e5 65%, #7c3aed); }
+    .lp-pop-top { display: flex; gap: .8rem; align-items: center; }
+    .lp-pop-head h5 { margin: 0; color: #fff; font-weight: 800; font-size: 1.45rem; letter-spacing: -.02em; }
+    .lp-pop-head button { width: 34px; height: 34px; border: 0; background: rgba(255,255,255,.18); color: #fff; border-radius: 50%; font-weight: 800; } .lp-pop-head button:hover { background: rgba(255,255,255,.34); }
+    .lp-pop-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .4rem; }
+    .lp-pop-chips span { background: rgba(255,255,255,.18); border-radius: 999px; padding: .12rem .7rem; font-size: .76rem; font-weight: 600; }
+    .lp-pop-chips span.st { background: #fff; color: var(--c); font-weight: 800; }
+    .lp-pop-prog { display: flex; gap: .7rem; align-items: center; margin-top: .7rem; font-size: .78rem; font-weight: 700; }
+    .lp-pop-prog div { flex: 1; height: 9px; border-radius: 9px; background: rgba(255,255,255,.25); overflow: hidden; } .lp-pop-prog i { display: block; height: 100%; border-radius: 9px; background: linear-gradient(90deg, #6ee7b7, #fef08a); }
+    .lp-pop-body { overflow: auto; padding: 1rem 1.3rem; background: rgba(100,116,139,.07); }
+    .lp-pop section { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: .75rem .95rem; margin-bottom: .8rem; box-shadow: 0 3px 12px rgba(15,23,42,.05); }
+    .lp-pop section h6 { display: flex; align-items: center; gap: .5rem; font-weight: 800; margin-bottom: .6rem; }
+    .lp-pop section h6 i { width: 28px; height: 28px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; font-style: normal; background: var(--c); color: #fff; font-size: .9rem; }
+    .lp-time { display: flex; overflow-x: auto; }
+    .lp-step { flex: 1 0 100px; text-align: center; position: relative; padding-top: 24px; }
+    .lp-step::before { content: ''; position: absolute; top: 8px; left: 0; right: 0; height: 3px; background: var(--line); }
+    .lp-step:first-child::before { left: 50%; } .lp-step:last-child::before { right: 50%; }
+    .lp-step::after { content: ''; position: absolute; top: 2px; left: calc(50% - 8px); width: 16px; height: 16px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 4px var(--surface); }
+    .lp-step b { display: block; font-size: .98rem; font-weight: 800; } .lp-step small { font-size: .68rem; text-transform: uppercase; opacity: .65; font-weight: 700; }
+    .lp-facts { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .7rem; }
+    .lp-facts span { border: 1px solid var(--line); border-radius: 10px; padding: .2rem .65rem; font-size: .8rem; font-weight: 700; }
+    .lp-facts em { font-style: normal; font-weight: 600; opacity: .6; margin-right: .35rem; font-size: .72rem; }
+    .lp-qty { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .7rem; }
+    .lp-qty > div { border: 1px solid var(--line); border-radius: 12px; padding: .45rem .65rem; text-align: center; }
+    .lp-qty input { text-align: center; font-size: 1.25rem !important; font-weight: 800; border: 0; border-bottom: 2px solid #4f46e5; border-radius: 0; background: transparent; }
+    .lp-qty output { font-size: 1.25rem; font-weight: 800; line-height: 2; }
+    .lp-mats { display: grid; grid-template-columns: 130px 1fr 1fr; gap: .45rem .6rem; align-items: center; }
+    .lp-mats .h { font-size: .68rem; text-transform: uppercase; font-weight: 800; opacity: .55; }
+    .lp-mats .n { display: flex; align-items: center; gap: .45rem; font-weight: 700; font-size: .84rem; }
+    .lp-mats .n::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--c, #cbd5e1); }
+    .lp-pop .m-ok { background: #dcfce7 !important; color: #166534 !important; border-color: #86efac !important; font-weight: 700; }
+    .lp-pop .m-wait { background: #fef3c7 !important; color: #92400e !important; border-color: #fcd34d !important; }
+    .lp-pop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--w, 150px), 1fr)); gap: .5rem .8rem; }
+    .lp-pop label { display: block; font-size: .68rem; text-transform: uppercase; font-weight: 800; opacity: .55; margin: 0; }
+    .lp-pop output { display: block; font-size: .92rem; font-weight: 700; min-height: 1.3rem; overflow-wrap: anywhere; }
+    .lp-pop textarea, .lp-pop input, .lp-pop select { font-size: .85rem; width: 100%; border-radius: 10px; }
+    .lp-pop-foot { display: flex; gap: .5rem; align-items: center; padding: .7rem 1.3rem; border-top: 1px solid var(--line); }
+    @@media (max-width: 700px) { .lp-qty { grid-template-columns: 1fr 1fr; } .lp-mats { grid-template-columns: 90px 1fr 1fr; } }
+    .lp-tip { background: rgba(79,70,229,.08); border: 1px dashed rgba(79,70,229,.35); border-radius: 12px; padding: .5rem .8rem; font-size: .8rem; margin-bottom: .8rem; }
+    .lp-add details { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; margin-bottom: .7rem; box-shadow: 0 3px 12px rgba(15,23,42,.05); }
+    .lp-add summary { display: flex; align-items: center; gap: .7rem; padding: .6rem .9rem; cursor: pointer; list-style: none; font-weight: 800; }
+    .lp-add summary::after { content: '＋'; margin-left: auto; font-size: 1.1rem; opacity: .5; } .lp-add details[open] > summary::after { content: '－'; }
+    .lp-add summary i { width: 32px; height: 32px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; font-style: normal; background: var(--c); color: #fff; }
+    .lp-add summary small { display: block; font-weight: 600; font-size: .72rem; opacity: .55; }
+    .lp-add-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: .65rem .8rem; padding: .2rem .9rem .9rem; }
+    .lp-add label { display: block; font-size: .68rem; text-transform: uppercase; font-weight: 800; opacity: .75; margin: 0; }
+    .lp-add .form-control, .lp-add .form-select { text-transform: none; font-size: .9rem; border-radius: 10px; margin-top: .15rem; padding: .38rem .6rem; }
+    .lp-add input[list] { padding-right: 1.6rem; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%2364748b' stroke-width='2'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right .6rem center; }
+    .lp-add input[list]::-webkit-calendar-picker-indicator { opacity: 0; }
+    .lp-add label.lp-newmodel { align-self: end; text-transform: none; font-size: .78rem; opacity: 1; color: #166534; background: #dcfce7; border-radius: 10px; padding: .45rem .6rem; }
+    .lp-add label.lp-newmodel[hidden] { display: none; }
+    .lp-add label.must { color: #4f46e5; opacity: 1; } .lp-add label.must input { border: 2px solid rgba(79,70,229,.45); }
+    @@media (max-width: 1100px) { .lp-act { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>
+<div class="lp-page"></div>
+
+<div class="lp-top">
+    <span class="lp-title">@book Line Plan</span>
+    @foreach (var fac in Model.Lines.GroupBy(l => l.Factory))
+    {
+        <a class="lp-fac @(fac.Key == line?.Factory ? "on" : "")" href="@(home)?line=@fac.First().Id@(keepTab)">@fac.Key<small>@fac.Count() lines</small></a>
+    }
+    <span class="flex-grow-1"></span>
+    <a class="btn btn-sm btn-success" href="/Placement/@slug">📍 Where to place an order</a>
+    <a class="btn btn-sm btn-outline-success" href="/Capacity/@slug">📅 Capacity calendar</a>
+    @if (line != null) { <a class="btn btn-sm btn-primary" href="/PlanBoard/@slug?factory=@Uri.EscapeDataString(line.Factory)">▦ Line level board</a> }
+    @if (line != null) { <a class="btn btn-sm btn-primary" href="/PlanDashboard/@slug?factory=@Uri.EscapeDataString(line.Factory)">📊 @line.Factory dashboard</a> }
+    @if (line != null) { <a class="btn btn-sm btn-outline-success" href="/LinePlan/Export?region=@slug&factory=@Uri.EscapeDataString(line.Factory)">Excel – @line.Factory</a> }
+    @if (Model.Lines.Count > 0) { <a class="btn btn-sm btn-outline-success" href="/LinePlan/Export?region=@slug">Excel – all</a> }
+</div>
+
+@if (line != null)
+{
+    var mine = Model.Lines.Where(l => l.Factory == line.Factory).ToList();
+    var today = DateOnly.FromDateTime(DateTime.Today);
+    var sewing = mine.Where(l => !l.Name.StartsWith("Accessories", StringComparison.OrdinalIgnoreCase)).ToList();
+    var freeFirst = sewing.OrderBy(l => Model.Summary[l.Id].Until ?? today).FirstOrDefault();
+    var longest = Math.Max(1, sewing.Select(l => (Model.Summary[l.Id].Until?.DayNumber ?? today.DayNumber) - today.DayNumber).DefaultIfEmpty(1).Max());
+    <div class="lp-lines">
+        @foreach (var l in mine)
+        {
+            var s = Model.Summary[l.Id];
+            var load = Math.Clamp(((s.Until?.DayNumber ?? today.DayNumber) - today.DayNumber) * 100 / longest, 0, 100);
+            <a class="lp-line @(l.Id == line.Id ? "on" : "")" href="@(home)?line=@l.Id@(keepTab)" title="@s.Orders orders, @s.Pcs.ToString("N0") pcs to sew, @s.Late late">
+                <b><span class="dot @(s.Late > 0 ? "bad" : "")"></span>@l.Name@if (l.Id == freeFirst?.Id && sewing.Count > 1) { <span class="lp-first">free first</span> }</b>
+                <small>@(s.Until is { } u ? "Free " + u.ToString("dd MMM yy", CultureInfo.InvariantCulture) : "Free now")@(s.Late > 0 ? " · " + s.Late + " late" : "")</small>
+                <div class="lp-load"><em style="width:@(load)%"></em></div>
+            </a>
+        }
+    </div>
+    var sum = Model.Summary[line.Id];
+    if (!Model.History && !Model.CutPlan)
+    {
+    <div class="lp-act">
+        <button type="button" class="lp-tile" data-flag="late" style="--c:@(lateRows.Count > 0 ? "#dc2626" : "#16a34a")">
+            <i>@lateRows.Count</i><span><b>@(lateRows.Count > 0 ? "Late to ETD" : "All on time")</b><small>@(lateRows.Count > 0 ? "Worst " + worst + " days late. Move to another line or add capacity." : "No order misses its ETD on this line.")</small></span>
+        </button>
+        <button type="button" class="lp-tile" data-flag="mat" style="--c:@(matRows.Count > 0 ? "#d97706" : "#16a34a")">
+            <i>@matRows.Count</i><span><b>Material not ready</b><small>Input within 14 days, fabric or trims not OK. @(matRows.Count > 0 ? "Chase now or re-sequence." : "")</small></span>
+        </button>
+        <button type="button" class="lp-tile" data-flag="start" style="--c:#4f46e5">
+            <i>@startRows.Count</i><span><b>Starting in 7 days</b><small>@startRows.Sum(r => r.ToSew).ToString("N0") pcs to get cut and ready.</small></span>
+        </button>
+        <div class="lp-tile" style="--c:#0f766e">
+            <i>📅</i><span><b>@(sum.Until is { } until ? "Loaded to " + until.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) : "Line is free")</b><small>@sum.Orders orders · @sum.Pcs.ToString("N0") pcs@(freeFirst != null && freeFirst.Id != line.Id ? ". Free first: " + freeFirst.Name : "")</small></span>
+        </div>
+    </div>
+    var planQty = open.Sum(r => r.Qty);
+    var toSew = open.Sum(r => r.ToSew);
+    var poCount = open.Where(r => !r.Completed).Select(r => r.MiePo?.Trim()).Where(p => !string.IsNullOrEmpty(p)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+    var cats = open.GroupBy(Cat).OrderByDescending(g => g.Sum(r => r.Qty)).ToList();
+    if (open.Count > 0)
+    {
+    <div class="lp-strip">
+        <div class="lp-kpi" style="--c:#1d4ed8" title="Different MIE POs still open on @line.Name"><small>PO count</small><b>@poCount</b></div>
+        <div class="lp-kpi" style="--c:#4f46e5" title="@open.Count open orders on @line.Name"><small>Plan qty</small><b>@planQty.ToString("N0")</b></div>
+        <div class="lp-kpi" style="--c:#b45309" title="@(planQty > 0 ? Math.Clamp((planQty - toSew) * 100 / planQty, 0, 100) : 0)% sewn"><small>To sew</small><b>@toSew.ToString("N0")</b></div>
+        <div class="lp-kpi" style="--c:#0f766e" title=""="Different Model numbers"><small>Styles</small><b>@Styles(open)</b></div>
+        <div class="lp-kpi" style="--c:#be185d" title="Biggest: @cats[0].Key"><small>Categories</small><b>@cats.Count</b></div>
+        @foreach (var c in cats)
+        {
+            var qty = c.Sum(r => r.Qty);
+            var done = qty > 0 ? Math.Clamp((qty - c.Sum(r => r.ToSew)) * 100 / qty, 0, 100) : 0;
+            <button type="button" class="lp-cat" data-cat="@c.Key" aria-pressed="false" title="@c.Key: @Styles(c) style(s), @c.Count() order(s), @done% sewn. Click to show only these orders.">
+                <b>@c.Key</b>
+                <strong>@qty.ToString("N0")</strong> <small>· @Styles(c) style(s)</small>
+            </button>
+        }
+    </div>
+    }
+    }
+}
+
+@if (line == null)
+{
+    <div class="alert alert-info">Start by adding your first factory line below. Then add the orders on it with the quantities already cut, input and sewn (the opening balance).</div>
+}
+
+@if (Model.CanEdit)
+{
+    <div class="d-flex flex-wrap gap-2 mb-2">
+        @if (line != null) { <button class="btn btn-sm btn-primary" type="button" id="lpAddBtn">+ Add order</button> <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#lpEditLine">Line settings</button> }
+        <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#lpNewLine">+ Add line</button>
+        <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#lpHol">📅 Holiday calendar (@Model.Holidays.Count)</button>
+        <a class="btn btn-sm btn-outline-secondary" href="/OrderBook/Master?kind=PlanColumn&add=true">+ Add column</a>
+    </div>
+
+    @foreach (var (panel, l) in new[] { ("lpNewLine", (PlanLine?)null), ("lpEditLine", line) })
+    {
+        if (panel == "lpEditLine" && l == null) { continue; }
+        var v = l ?? new PlanLine { Factory = line?.Factory ?? "" };
+        <div class="collapse @(panel == "lpNewLine" && line == null ? "show" : "")" id="@panel">
+            <div class="card-lite mb-2">
+                <form method="post" action="/LinePlan/SaveLine?region=@slug" class="lp-form d-flex flex-wrap gap-2 align-items-end">
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" name="id" value="@l?.Id" />
+                    <label>Factory<input name="factory" class="form-control form-control-sm" value="@v.Factory" required /></label>
+                    <label>Line<input name="name" class="form-control form-control-sm" value="@v.Name" placeholder="L1-BL" required /></label>
+                    <label>Operators<input name="operators" type="number" min="1" class="form-control form-control-sm" value="@v.Operators" required /></label>
+                    <label>Minutes / day<input name="minutes" type="number" min="1" class="form-control form-control-sm" value="@v.Minutes" required /></label>
+                    <label>Attendance<input name="attendance" type="number" step="0.01" class="form-control form-control-sm" value="@N(v.Attendance)" required /></label>
+                    <label>Day spread<input name="spread" type="number" step="0.01" class="form-control form-control-sm" value="@N(v.Spread)" required /></label>
+                    <label>Efficiency %<input name="efficiency" type="number" step="1" class="form-control form-control-sm" value="@N(v.Efficiency * 100)" required /></label>
+                    <label>Free from (optional)<input name="freeFrom" type="date" class="form-control form-control-sm" value="@v.FreeFrom?.ToString("yyyy-MM-dd")" /></label>
+                    <details class="w-100" open="@(panel == "lpEditLine")">
+                        <summary class="fw-bold small">Formulas of this line (change the numbers in the boxes, then Save line)</summary>
+                        <table class="table table-sm small mt-1 mb-1 w-auto">
+                            <thead><tr><th>Column</th><th>Formula</th></tr></thead>
+                            <tbody>
+                                <tr><td>Input</td><td>previous Output − <input name="inputBefore" type="number" min="0" max="365" class="lp-fx" value="@v.InputBefore" aria-label="Input days" required /> days</td></tr>
+                                <tr><td>Cut</td><td>Input − <input name="cutBefore" type="number" min="0" max="365" class="lp-fx" value="@v.CutBefore" aria-label="Cut days" required /> days</td></tr>
+                                <tr><td>Marker ready date</td><td>Cut − <input name="markerBefore" type="number" min="0" max="365" class="lp-fx" value="@v.MarkerBefore" aria-label="Marker days" required /> days</td></tr>
+                                <tr><td>Days</td><td>pcs to sew × Sw mn ÷ (Minutes × Operators × Attendance × Efficiency) + extra days</td></tr>
+                                <tr><td>Output</td><td>previous Output + Days × Day spread, + 1 for each factory closed day, − 1 for each Sunday marked factory open (a closed Sunday is already in Day spread)</td></tr>
+                                <tr><td>Stock</td><td>Output + <input name="stockAfter" type="number" min="0" max="365" class="lp-fx" value="@v.StockAfter" aria-label="Stock days" required /> days</td></tr>
+                                <tr><td>EXW, ACT ETD</td><td>Output + <input name="exFactoryAfter" type="number" min="0" max="365" class="lp-fx" value="@v.ExFactoryAfter" aria-label="EXW days" required /> days (a typed value is kept)</td></tr>
+                                <tr><td>Date</td><td>ETD − <input name="dueBefore" type="number" min="0" max="365" class="lp-fx" value="@v.DueBefore" aria-label="Date days" required /> days</td></tr>
+                                <tr><td>RE-W</td><td>week number of ETD</td></tr>
+                                <tr><td>week</td><td>week number of Date</td></tr>
+                                @foreach (var (column, standard) in new[] { ("Tot mn", "Qnty × Sw mn"), ("balance", "output − Qnty"), ("to be produced", "pcs still to sew × Sw mn") })
+                                {
+                                    var own = Model.Changed.FirstOrDefault(c => c.Formula != null && PlanFormula.ChangeableName(c.Name) == column);
+                                    <tr><td>@column</td><td>@(own?.Formula ?? standard) <a href="/OrderBook/Master?kind=PlanColumn@(own != null ? "&edit=" + own.Id : "&add=true")">Change (all lines)</a></td></tr>
+                                }
+                                <tr><td>Holidays</td><td>factory closed days of this order, from the Holiday calendar</td></tr>
+                            </tbody>
+                        </table>
+                    </details>
+                    <button class="btn btn-sm btn-primary">Save line</button>
+                </form>
+                @if (l != null && !l.Rows.Any())
+                {
+                    <form method="post" action="/LinePlan/DeleteLine" class="mt-2">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@l.Id" /><button class="btn btn-sm btn-outline-danger" data-confirm="Delete line @l.Name?">Delete this line</button></form>
+                }
+            </div>
+        </div>
+    }
+
+    @if (line != null)
+    {
+        <dialog class="lp-pop" id="lpOrder" data-open="@(e != null ? "1" : "")" data-home="@(e != null ? home + "?line=" + line.Id : "")">
+            <div class="lp-pop-head">
+                <div class="lp-pop-top">
+                    <div class="flex-grow-1"><h5>@(e == null ? "New order" : "Change order · " + e.Model)</h5><div class="lp-pop-chips"><span>@line.Factory</span><span>@line.Name</span><span>@line.Operators operators · @N(line.Efficiency * 100)%</span></div></div>
+                    <button type="button" data-shut title="Close">✕</button>
+                </div>
+            </div>
+            <div class="lp-pop-body">
+                <form method="post" action="/LinePlan/SaveRow" class="lp-add" id="lpRowForm">
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" name="lineId" value="@line.Id" /><input type="hidden" name="id" value="@e?.Id" />
+                    <div class="lp-tip">💡 Pick the <b>MIE PO</b> from the list, or pick a <b>model</b>: the details fill in from the order book and master. Dates are worked out for you. <a href="/OrderBook/Master" target="_blank" rel="noopener">Open Order Book Master ↗</a></div>
+                    <details style="--c:#1e293b" open="@true"><summary><i>🧾</i><span>Order<small>what to sew</small></span></summary>
+                        <div class="lp-add-grid">
+                            <label>MIE PO<input name="r.MiePo" id="lpPo" class="form-control form-control-sm" value="@e?.MiePo" list="lpPos" placeholder="Pick or type a PO" autocomplete="off" /></label>
+                            <label>Order book line<select id="lpPick" class="form-select form-select-sm" disabled><option>—</option></select></label>
+                            <label>D365 PO<input name="r.D365Po" class="form-control form-control-sm" value="@e?.D365Po" autocomplete="off" /></label>
+                            <label class="must">Model * (from master)<input name="r.Model" class="form-control form-control-sm" value="@e?.Model" list="lpModels" autocomplete="off" required /></label>
+                            <label class="lp-newmodel" id="lpNewModel" hidden><input type="checkbox" name="addMaster" value="true" checked /> New model: add it to Order Book Master</label>
+                            <label>Description<input name="r.Description" class="form-control form-control-sm" value="@e?.Description" list="lp-Description" autocomplete="off" /></label>
+                            <label>Fabric Qul<input name="r.FabricQul" class="form-control form-control-sm" value="@e?.FabricQul" list="lp-FabricQul" autocomplete="off" /></label>
+                            <label>Color<input name="r.Color" class="form-control form-control-sm" value="@e?.Color" list="lp-Color" autocomplete="off" /></label>
+                            <label class="must">Sw mn *<input name="r.Smv" class="form-control form-control-sm" value="@N(e?.Smv)" autocomplete="off" type="number" step="0.01" min="0.01" required /></label>
+                            <label class="must">Qnty *<input name="r.Qty" class="form-control form-control-sm" value="@e?.Qty" autocomplete="off" type="number" min="1" required /></label>
+                            <label>CT<input name="r.Ct" class="form-control form-control-sm" value="@e?.Ct" list="lp-Ct" autocomplete="off" /></label>
+                            <label>Cust<input name="r.Cust" class="form-control form-control-sm" value="@e?.Cust" list="lp-Cust" autocomplete="off" /></label>
+                            <label>Prio<input name="r.Prio" class="form-control form-control-sm" value="@e?.Prio" list="lp-Prio" autocomplete="off" /></label>
+                            <label>Specification<input name="r.Specification" class="form-control form-control-sm" value="@e?.Specification" list="lp-Specification" autocomplete="off" /></label>
+                            <label>Colour key<select name="r.Tag" class="form-select form-select-sm"><option value="">—</option>@foreach (var t in PlanTags.All) { <option value="@t.Key" selected="@(e?.Tag == t.Key)">@t.Label</option> }</select></label>
+                        </div>
+                    </details>
+                    <details style="--c:#0f766e" open="@true"><summary><i>📅</i><span>ETD and capacity<small>when it is needed</small></span></summary>
+                        <div class="lp-add-grid">
+                            <label>ETD<input name="r.Etd" class="form-control form-control-sm" value="@e?.Etd?.ToString("yyyy-MM-dd")" autocomplete="off" type="date" /></label>
+                            <label>Confirmed<input name="r.Confirmed" class="form-control form-control-sm" value="@e?.Confirmed" autocomplete="off" /></label>
+                            <label>EXW<input name="r.Exw" class="form-control form-control-sm" value="@e?.Exw" autocomplete="off" /></label>
+                            <label>ACT ETD (empty = worked out)<input name="r.ActEtd" class="form-control form-control-sm" value="@e?.ActEtd?.ToString("yyyy-MM-dd")" autocomplete="off" type="date" /></label>
+                            <label>Planned Effi %<input name="r.PlannedEff" class="form-control form-control-sm" value="@N(e?.PlannedEff * 100)" autocomplete="off" type="number" step="1" /></label>
+                            <label>Eff % (empty = line)<input name="r.Eff" class="form-control form-control-sm" value="@N(e?.Eff * 100)" autocomplete="off" type="number" step="1" /></label>
+                            <label>Operators (empty = line)<input name="r.Operators" class="form-control form-control-sm" value="@e?.Operators" autocomplete="off" type="number" min="1" /></label>
+                            <label>Extra days<input name="r.ExtraDays" class="form-control form-control-sm" value="@N(e?.ExtraDays ?? 0)" autocomplete="off" type="number" step="0.5" min="0" /></label>
+                        </div>
+                    </details>
+                    <details style="--c:#92400e" open="@(e != null)"><summary><i>🧵</i><span>Materials<small>fabric and trims with ETA</small></span></summary>
+                        <div class="lp-add-grid">
+                            <label>Fab<input name="r.Fab" class="form-control form-control-sm" value="@e?.Fab" list="lp-Fab" autocomplete="off" /></label>
+                            <label>Fab ETA<input name="r.FabEta" class="form-control form-control-sm" value="@e?.FabEta" autocomplete="off" /></label>
+                            <label>Sewing Trims<input name="r.SewingTrims" class="form-control form-control-sm" value="@e?.SewingTrims" list="lp-SewingTrims" autocomplete="off" /></label>
+                            <label>Sewing Trims ETA<input name="r.SewingEta" class="form-control form-control-sm" value="@e?.SewingEta" autocomplete="off" /></label>
+                            <label>Zip<input name="r.Zip" class="form-control form-control-sm" value="@e?.Zip" list="lp-Zip" autocomplete="off" /></label>
+                            <label>Zip ETA<input name="r.ZipEta" class="form-control form-control-sm" value="@e?.ZipEta" autocomplete="off" /></label>
+                            <label>Thread<input name="r.Thread" class="form-control form-control-sm" value="@e?.Thread" list="lp-Thread" autocomplete="off" /></label>
+                            <label>Thread ETA<input name="r.ThreadEta" class="form-control form-control-sm" value="@e?.ThreadEta" autocomplete="off" /></label>
+                            <label>Packing Trims<input name="r.PackingTrims" class="form-control form-control-sm" value="@e?.PackingTrims" list="lp-PackingTrims" autocomplete="off" /></label>
+                            <label>Packing Trims ETA<input name="r.PackingEta" class="form-control form-control-sm" value="@e?.PackingEta" autocomplete="off" /></label>
+                        </div>
+                    </details>
+                    <details style="--c:#3730a3" open="@(e != null)"><summary><i>✂️</i><span>Opening quantities<small>already cut, input, sewn</small></span></summary>
+                        <div class="lp-add-grid">
+                            <label>Opening cut<input name="r.CutQty" class="form-control form-control-sm" value="@(e?.CutQty ?? 0)" autocomplete="off" type="number" min="0" /></label>
+                            <label>Opening input<input name="r.InputQty" class="form-control form-control-sm" value="@(e?.InputQty ?? 0)" autocomplete="off" type="number" min="0" /></label>
+                            <label>Opening output<input name="r.OutputQty" class="form-control form-control-sm" value="@(e?.OutputQty ?? 0)" autocomplete="off" type="number" min="0" /></label>
+                        </div>
+                    </details>
+                    <details style="--c:#64748b" open="@(e != null)"><summary><i>📝</i><span>Notes and other<small>comments, stores</small></span></summary>
+                        <div class="lp-add-grid">
+                            <label>Note<input name="r.Note" class="form-control form-control-sm" value="@e?.Note" autocomplete="off" /></label>
+                            <label>BL Comments<input name="r.BlComments" class="form-control form-control-sm" value="@e?.BlComments" autocomplete="off" /></label>
+                            <label>Backlog<input name="r.Backlog" class="form-control form-control-sm" value="@e?.Backlog" autocomplete="off" /></label>
+                            <label>Status<input name="r.SheetStatus" class="form-control form-control-sm" value="@e?.SheetStatus" list="lpStatus" autocomplete="off" /></label>
+                            <label>Stores Fab<input name="r.StoresFab" class="form-control form-control-sm" value="@e?.StoresFab" autocomplete="off" /></label>
+                            <label>Acc<input name="r.StoresAcc" class="form-control form-control-sm" value="@e?.StoresAcc" autocomplete="off" /></label>
+                            <label>AX<input name="r.Ax" class="form-control form-control-sm" value="@e?.Ax" autocomplete="off" /></label>
+                            <label>Button<input name="r.Button" class="form-control form-control-sm" value="@e?.Button" autocomplete="off" /></label>
+                            <label>Fixed ETD<input name="r.FixedEtd" class="form-control form-control-sm" value="@e?.FixedEtd" autocomplete="off" /></label>
+                            @if (Model.Region == OrderBookRegion.International)
+                            {
+                            <label>PP<input name="r.Pp" class="form-control form-control-sm" value="@e?.Pp" autocomplete="off" /></label>
+                            <label>Size Set<input name="r.SizeSet" class="form-control form-control-sm" value="@e?.SizeSet" autocomplete="off" /></label>
+                            <label>PP Meeting<input name="r.PpMeeting" class="form-control form-control-sm" value="@e?.PpMeeting" autocomplete="off" /></label>
+                            }
+                        </div>
+                    </details>
+                    @if (typedColumns.Count > 0)
+                    {
+                        var mine = e?.ExtraValues() ?? new Dictionary<string, string>();
+                        <details style="--c:#0891b2" open="@true">
+                            <summary><i>➕</i><span>Your columns<small>added by you</small></span></summary>
+                            <div class="lp-add-grid">
+                                @foreach (var col in typedColumns) { <label data-column="@col.Name" data-place="@col.Place">@col.Name<input name="extra[@col.Id]" class="form-control form-control-sm" value="@mine.GetValueOrDefault(col.Id.ToString())" autocomplete="off" /></label> }
+                            </div>
+                        </details>
+                    }
+                    <label class="lp-newmodel mb-2"><input type="checkbox" name="addValues" value="true" checked /> Save new Cust, Prio, Fab, trims and other values to Order Book Master</label>
+                    <datalist id="lpPos">@foreach (var o in Model.Pos) { <option value="@o.Po">@o.Hint</option> }</datalist>
+                    <datalist id="lpModels">@foreach (var m in Model.Models) { <option value="@m.Name">@m.Description</option> }</datalist>
+                    @foreach (var used in Model.Used) { <datalist id="lp-@used.Key">@foreach (var v in used.Value) { <option value="@v"></option> }</datalist> }
+                </form>
+                @if (e != null)
+                {
+                    <div class="d-flex flex-wrap gap-3 mt-2">
+                        <form method="post" action="/LinePlan/MoveRow" class="d-flex gap-2">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@e.Id" />
+                            <select name="toLine" class="form-select form-select-sm">@foreach (var l in Model.Lines.Where(l => l.Id != line.Id)) { <option value="@l.Id">@l.Factory — @l.Name</option> }</select>
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@(Model.Lines.Count < 2)">Move to line</button></form>
+                        <form method="post" action="/LinePlan/DeleteRow">@Html.AntiForgeryToken()<input type="hidden" name="id" value="@e.Id" /><button class="btn btn-sm btn-outline-danger" data-confirm="Remove model @e.Model from the plan?">Delete order</button></form>
+                    </div>
+                }
+            </div>
+            <div class="lp-pop-foot">
+                <span class="small text-muted">* needed</span><span class="flex-grow-1"></span>
+                <button type="button" class="btn btn-outline-secondary" data-shut>Cancel</button>
+                <button class="btn btn-primary" form="lpRowForm">@(e == null ? "+ Add to line" : "💾 Save order")</button>
+            </div>
+        </dialog>
+    }
+}
+
+<div class="collapse" id="lpHol">
+    @{
+        var now = DateOnly.FromDateTime(DateTime.Today);
+        // last year, this year, next year and any other year that has dates
+        var years = Model.Holidays.Select(h => h.Date.Year).Concat(new[] { now.Year - 1, now.Year, now.Year + 1 }).Distinct().OrderBy(y => y).ToList();
+        bool IsLocked(int year) => PlanCalendarYear.IsLocked(Model.CalendarYears, year, now);
+        var upcoming = Model.Holidays.Where(h => h.Closed && h.Date >= now).OrderBy(h => h.Date).ToList();
+    }
+    <div class="lp-hol">
+        <div class="lp-hol-head">
+            <div>
+                <h5>@book Holiday Calendar</h5>
+                <small>@upcoming.Count factory closed days coming</small>
+            </div>
+            <div class="lp-next">
+                @foreach (var h in upcoming.Take(3))
+                {
+                    var away = h.Date.DayNumber - now.DayNumber;
+                    <div><strong>@h.Date.Day<em>@h.Date.ToString("MMM", CultureInfo.InvariantCulture)</em></strong><span><b title="@h.Name">@h.Name</b>@h.Date.DayOfWeek · @(away == 0 ? "today" : away == 1 ? "tomorrow" : "in " + away + " days")</span></div>
+                }
+            </div>
+        </div>
+        <div class="lp-hol-add">
+            <span class="lp-key-dot" style="--c:#ef4444"><i></i>Factory closed</span>
+            <span class="lp-key-dot" style="--c:#fbbf24" title="A Sunday marked open brings the plan one day earlier"><i></i>Factory open (Sunday: plan 1 day earlier)</span>
+            <span class="lp-key-dot" style="--c:#0f766e"><i></i>Today (ring)</span>
+            <span class="flex-grow-1"></span>
+            @if (Model.CanEdit)
+            {
+                <form method="post" action="/LinePlan/Holiday?region=@slug" class="d-flex flex-wrap gap-2">
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" name="line" value="@line?.Id" />
+                    <input name="date" type="date" class="form-control form-control-sm" aria-label="Holiday date" required />
+                    <input name="name" class="form-control form-control-sm" placeholder="Holiday name" aria-label="Holiday name" />
+                    <select name="closed" class="form-select form-select-sm" aria-label="Factory status"><option value="true">Factory closed</option><option value="false">Factory open</option></select>
+                    <button class="btn btn-sm btn-primary">+ Add holiday</button>
+                </form>
+            }
+        </div>
+        @if (Model.CanEdit)
+        {
+            <div class="lp-hol-add">
+                <b class="small">Upload PDF or Excel</b>
+                <a class="btn btn-sm btn-outline-success" href="/LinePlan/CalendarExcel?region=@slug">⬇ Download @book calendar</a>
+                <form method="post" action="/LinePlan/CalendarUpload?region=@slug" enctype="multipart/form-data" class="d-flex flex-wrap gap-2">
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" name="line" value="@line?.Id" />
+                    <input type="file" name="file" accept=".pdf,.xlsx" class="form-control form-control-sm" aria-label="Calendar PDF or Excel file" required />
+                    <button class="btn btn-sm btn-primary">⬆ Upload</button>
+                </form>
+                <span class="small text-muted">PDF: the Working Calendar with its holiday list. Excel columns: Date, Holiday name, Closed or Open. Dates not in the file stay. To change one date, add it again above.</span>
+            </div>
+        }
+        <div class="lp-hol-add">
+            <b class="small">Year</b>
+            @foreach (var y in years)
+            {
+                <button type="button" class="btn btn-sm @(y == now.Year ? "btn-secondary" : "btn-outline-secondary")" data-cal-year="@y">@(IsLocked(y) ? "🔒 " : "")@y</button>
+            }
+            <span class="flex-grow-1"></span>
+            @foreach (var y in years)
+            {
+                <div class="@(y == now.Year ? "d-flex" : "") gap-2 align-items-center" data-cal-state="@y" hidden="@(y != now.Year)">
+                    <span class="small">@y is <b>@(IsLocked(y) ? "locked (view only)" : "open for changes")</b></span>
+                    @if (Model.CanLock)
+                    {
+                        <form method="post" action="/LinePlan/CalendarLock?region=@slug">
+                            @Html.AntiForgeryToken()<input type="hidden" name="line" value="@line?.Id" /><input type="hidden" name="year" value="@y" /><input type="hidden" name="locked" value="@(IsLocked(y) ? "false" : "true")" />
+                            <button class="btn btn-sm @(IsLocked(y) ? "btn-outline-success" : "btn-outline-danger")" data-confirm="@(IsLocked(y) ? "Unlock" : "Lock") the @y calendar?">@(IsLocked(y) ? "Unlock " : "🔒 Lock ")@y</button>
+                        </form>
+                    }
+                </div>
+            }
+        </div>
+        <div class="lp-cal">
+            @foreach (var first in years.SelectMany(y => Enumerable.Range(1, 12).Select(m => new DateOnly(y, m, 1))))
+            {
+                var marked = Model.Holidays.Where(h => h.Date.Year == first.Year && h.Date.Month == first.Month).OrderBy(h => h.Date).ToList();
+                var closedDays = marked.Count(h => h.Closed);
+                <div class="lp-month" data-year="@first.Year" hidden="@(first.Year != now.Year)">
+                    <div class="lp-month-head">
+                        <b>@first.ToString("MMMM", CultureInfo.InvariantCulture)<em>@first.Year</em></b>
+                        @if (closedDays > 0) { <span>@closedDays off</span> }
+                    </div>
+                    <div class="lp-days">
+                        @foreach (var w in new[] { "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" }) { <span class="w">@w</span> }
+                        @for (var p = 0; p < (int)first.DayOfWeek; p++) { <span></span> }
+                        @for (var day = 1; day <= DateTime.DaysInMonth(first.Year, first.Month); day++)
+                        {
+                            var date = new DateOnly(first.Year, first.Month, day);
+                            var h = marked.FirstOrDefault(x => x.Date == date);
+                            <span class="@(h == null ? date.DayOfWeek == DayOfWeek.Sunday ? "sun" : "" : h.Closed ? "off" : "ev") @(date == now ? "today" : "")" title="@h?.Name">@day</span>
+                        }
+                    </div>
+                    <ul>
+                        @if (marked.Count == 0) { <li class="none">No holidays</li> }
+                        @foreach (var h in marked)
+                        {
+                            <li class="@(h.Closed ? "" : "open")"><strong>@h.Date.Day</strong><span class="flex-grow-1">@h.Name</span>
+                                @if (Model.CanEdit && !IsLocked(first.Year)) { <form method="post" action="/LinePlan/Holiday?region=@slug">@Html.AntiForgeryToken()<input type="hidden" name="line" value="@line?.Id" /><input type="hidden" name="remove" value="@h.Id" /><button title="Remove" aria-label="Remove @h.Name">✕</button></form> }
+                            </li>
+                        }
+                    </ul>
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+@if (!Model.CanEdit) { <button class="btn btn-sm btn-outline-secondary mb-2" type="button" data-bs-toggle="collapse" data-bs-target="#lpHol">📅 Holiday calendar</button> }
+
+@if (line != null)
+{
+    <div class="lp-bar">
+        <a class="btn btn-sm @(Model.History || Model.CutPlan ? "btn-outline-secondary" : "btn-secondary")" href="@(home)?line=@line.Id">Running plan</a>
+        <a class="btn btn-sm btn-outline-secondary" href="/CutTracker/@slug?line=@line.Id">✂️ Open @book Cut</a>
+        <a class="btn btn-sm @(Model.History ? "btn-secondary" : "btn-outline-secondary")" href="@(home)?line=@line.Id&tab=history">History (@line.Rows.Count(r => r.Completed))</a>
+        @if (!Model.CutPlan)
+        {
+        <input type="search" id="lpFind" class="form-control form-control-sm" placeholder="Search PO, model, colour…" aria-label="Search this line" />
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="lpCols">Show all columns</button>
+        <span class="small text-muted">@line.Operators operators · @N(line.Efficiency * 100)% efficiency@(edit ? " · click a row to update it, drag to re-sequence" : " · click a row for details")</span>
+        <span class="flex-grow-1"></span>
+        }
+    </div>
+    if (Model.CutPlan)
+    {
+    <partial name="_CutPlan" model="Model" />
+    }
+    else
+    {
+    <div class="lp-legend" aria-label="Colour key">
+        <b>👆 Click a colour to show only those rows:</b>
+        @foreach (var t in PlanTags.All)
+        {
+            <button type="button" data-tag="@t.Key" style="--c:@Shade(t.Key)" aria-pressed="false" title="Show only: @t.Label">@t.Label</button>
+        }
+        <button type="button" class="lp-all" id="lpAllRows" hidden>✕ Show all rows</button>
+    </div>
+    <form method="post" action="/LinePlan/SaveDaily" id="lpDaily" data-can="@(Model.CanEdit ? "1" : "")">
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="lineId" value="@line.Id" />
+        <div class="lp-wrap card-lite p-0">
+            <table class="table lp-table lp-key mb-0">
+                <thead><tr>
+                    <th class="lp-nocol">Colour</th><th class="x">Line</th><th class="x">CT</th><th class="x">Cust</th><th class="x">Prio</th><th class="x">Specification</th><th>MIE PO</th><th class="x">D365 PO</th><th>Model</th><th>Description</th><th class="x">Fabric Qul</th><th>Color</th><th class="x">Sw mn</th>
+                    <th class="x">RE-W</th><th>ETD</th><th class="x">week</th><th class="x">Date</th><th class="x">Confirmed</th><th class="x">EXW</th><th class="x">ACT ETD</th><th class="lp-num">Qnty</th><th class="x">Tot mn</th><th class="x">Planned Effi %</th><th class="x">Eff%</th>
+                    <th class="g-date x">Marker ready date</th><th class="g-date">Cut</th><th class="g-date">Input</th><th class="g-date">Output</th><th class="g-date">Days</th><th class="g-date">Stock</th>
+                    <th class="g-mat">Fab</th><th class="g-mat x">Fab ETA</th><th class="g-mat" title="Sewing Trims">Sewing<br />Trims</th><th class="g-mat x">Sewing ETA</th><th class="g-mat">Zip</th><th class="g-mat x">Zip ETA</th><th class="g-mat">Thread</th><th class="g-mat x">Thread ETA</th><th class="g-mat" title="Packing Trims">Packing<br />Trims</th><th class="g-mat x">Packing ETA</th><th class="g-mat x">Holidays</th><th class="x">Note</th><th class="x">BL Comments</th>
+                    <th class="g-prog">cut</th><th class="g-prog">input</th><th class="g-prog">output</th><th class="g-prog lp-num">balance</th><th class="g-prog lp-num x">to be produced</th><th class="x">Backlog</th><th class="x">Status</th><th class="x">Stores Fab</th><th class="x">Acc</th><th class="x">AX</th><th class="x">Button</th><th class="x">Fixed ETD</th>@if (Model.Region == OrderBookRegion.International) { <th class="x">PP</th><th class="x">Size Set</th><th class="x">PP Meeting</th> }@foreach (var col in Model.Columns) { <th class="x" data-custom="@col.Id" data-place="@col.Place">@col.Name</th> }<th>Alert</th>
+                </tr></thead>
+                <tbody>
+                @if (Model.Rows.Count == 0) { <tr><td colspan="60" class="text-muted p-3">@(Model.History ? "No completed orders yet." : "No orders on this line yet. Use + Add order.")</td></tr> }
+                @for (var i = 0; i < Model.Rows.Count; i++)
+                {
+                    var r = Model.Rows[i];
+                    Model.Dates.TryGetValue(r.Id, out var d);
+                    var due = r.Etd?.AddDays(-line.DueBefore);
+                    var calc = PlanFormula.Row(line, r, d, typedColumns, Model.Changed);
+                    var pct = r.Qty > 0 ? Math.Min(100, r.OutputQty * 100 / r.Qty) : 0;
+                    <tr data-id="@r.Id" data-tag="@r.Tag" data-cat="@Cat(r)" style="--tag:@(Shade(r.Tag) ?? "transparent")" class="@(d?.Late == true ? "late" : matRows.Contains(r) ? "mat" : "")" data-flags="@(d?.Late == true ? "late " : "")@(matRows.Contains(r) ? "mat " : "")@(startRows.Contains(r) ? "start" : "")" draggable="@(edit ? "true" : "false")">
+                        <td class="lp-nocol">
+                            <select class="lp-tag" name="rows[@i].Tag" aria-label="Colour" title="@(PlanTags.All.FirstOrDefault(t => t.Key == r.Tag).Label ?? "No colour")" disabled="@(!Model.CanEdit)" style="--tag:@(Shade(r.Tag) ?? "var(--surface)")">
+                                <option value="">—</option>
+                                @foreach (var t in PlanTags.All) { <option value="@t.Key" data-colour="@Shade(t.Key)" selected="@(r.Tag == t.Key)">@t.Label</option> }
+                            </select>
+                        </td>
+                        <td class="x">@line.Name</td><td class="x">@r.Ct</td><td class="x">@r.Cust</td><td class="x">@r.Prio</td><td class="x">@r.Specification</td><td>@r.MiePo</td><td class="x">@r.D365Po</td>
+                        <td class="lp-model">@if (Model.CanEdit) { <a href="@(home)?line=@line.Id&edit=@r.Id" title="Change, move or delete">✎</a> }@r.Model<input type="hidden" name="rows[@i].Id" value="@r.Id" /></td>
+                        <td>@r.Description</td><td class="x">@r.FabricQul</td><td>@r.Color</td><td class="x">@N(r.Smv)</td>
+                        <td class="x">@(r.Etd is { } etd ? LinePlanner.Week(etd).ToString() : "")</td><td title="@(line.Region == OrderBookRegion.International || r.Etd == null ? null : "Buyer's ETD " + D(r.Etd))">@D(PlanColumns.Etd(line, r, d))</td><td class="x">@(due is { } w ? LinePlanner.Week(w).ToString() : "")</td><td class="x">@D(due)</td><td class="x">@r.Confirmed</td><td class="x">@(r.Exw ?? (d == null ? "" : "w" + LinePlanner.Week(d.Output.AddDays(line.ExFactoryAfter))))</td><td class="x">@D(r.ActEtd ?? d?.Output.AddDays(line.ExFactoryAfter))</td>
+                        <td class="lp-num"><b>@r.Qty.ToString("N0")</b></td><td class="x lp-num">@PlanFormula.Text(calc["Tot mn"] is decimal tot ? Math.Round(tot) : calc["Tot mn"])</td><td class="x">@(r.PlannedEff is { } pe ? N(pe * 100) + "%" : "")</td><td class="x">@N((r.Eff ?? line.Efficiency) * 100)%</td>
+                        <td class="x">@D(d?.MarkerReady)</td><td>@D(d?.Cut)</td><td>@D(d?.Input)</td><td><b>@D(d?.Output)</b></td><td class="lp-num">@(d == null ? "" : d.Days.ToString("0.0"))</td><td class="lp-stock">@D(d?.Stock)</td>
+                        @foreach (var (field, value, etaField, eta) in new[] { ("Fab", r.Fab, "FabEta", r.FabEta), ("SewingTrims", r.SewingTrims, "SewingEta", r.SewingEta), ("Zip", r.Zip, "ZipEta", r.ZipEta), ("Thread", r.Thread, "ThreadEta", r.ThreadEta), ("PackingTrims", r.PackingTrims, "PackingEta", r.PackingEta) })
+                        {
+                            <td>@if ((value?.Length ?? 0) > 40)
+                                {
+                                    <textarea class="form-control lp-long lp-m" name="rows[@i].@field" rows="@((value!.Length / 38) + 1)" aria-label="@field" disabled="@(!Model.CanEdit)">@value</textarea>
+                                }
+                                else
+                                {
+                                    <input class="form-control lp-m lp-code" style="width:@(CodeWidth(value))ch" name="rows[@i].@field" value="@value" title="@value" list="lpOk" aria-label="@field" disabled="@(!Model.CanEdit)" />
+                                }
+                            </td>
+                            <td class="x">@if ((eta?.Length ?? 0) > 40)
+                                {
+                                    <textarea class="form-control lp-long lp-e" name="rows[@i].@etaField" rows="@((eta!.Length / 38) + 1)" aria-label="@etaField" disabled="@(!Model.CanEdit)">@eta</textarea>
+                                }
+                                else
+                                {
+                                    <input class="form-control lp-e lp-code" style="width:@(CodeWidth(eta))ch" name="rows[@i].@etaField" value="@eta" title="@eta" aria-label="@etaField" disabled="@(!Model.CanEdit)" />
+                                }
+                            </td>
+                        }
+                        @{ var rest = Model.Holidays.Where(h => d?.ClosedDays?.Contains(h.Date) == true).ToList(); }
+                        <td class="x" title="@string.Join(", ", rest.Select(h => D(h.Date) + " " + h.Name))">@(rest.Count == 0 ? "" : string.Join(", ", rest.Select(h => D(h.Date))))</td>
+                        <td class="x"><input class="form-control lp-n" name="rows[@i].Note" value="@r.Note" title="@r.Note" aria-label="Note" disabled="@(!Model.CanEdit)" /></td>
+                        <td class="x"><input class="form-control lp-n" name="rows[@i].BlComments" value="@r.BlComments" title="@r.BlComments" aria-label="BL Comments" disabled="@(!Model.CanEdit)" /></td>
+                        <td><input class="form-control lp-q" type="number" min="0" name="rows[@i].CutQty" value="@r.CutQty" aria-label="Cut quantity" disabled="@(!Model.CanEdit)" /></td>
+                        <td><input class="form-control lp-q" type="number" min="0" name="rows[@i].InputQty" value="@r.InputQty" aria-label="Input quantity" disabled="@(!Model.CanEdit)" /></td>
+                        <td><input class="form-control lp-q" type="number" min="0" name="rows[@i].OutputQty" value="@r.OutputQty" aria-label="Output quantity" disabled="@(!Model.CanEdit)" /><div class="lp-prog" title="@pct% sewn"><i style="width:@(pct)%"></i></div></td>
+                        <td class="lp-num">@PlanFormula.Text(calc["balance"])</td><td class="x lp-num">@PlanFormula.Text(calc["to be produced"] is decimal left ? Math.Round(left) : calc["to be produced"])</td>
+                        <td class="x"><input class="form-control lp-w" name="rows[@i].Backlog" value="@r.Backlog" title="@r.Backlog" aria-label="Backlog" disabled="@(!Model.CanEdit)" /></td>
+                        <td class="x"><input class="form-control lp-w" name="rows[@i].SheetStatus" value="@r.SheetStatus" title="@r.SheetStatus" list="lpStatus" aria-label="Status" disabled="@(!Model.CanEdit)" /></td>
+                        <td class="x"><input class="form-control lp-w" name="rows[@i].StoresFab" value="@r.StoresFab" title="@r.StoresFab" aria-label="Stores Fab" disabled="@(!Model.CanEdit)" /></td>
+                        <td class="x"><input class="form-control lp-w" name="rows[@i].StoresAcc" value="@r.StoresAcc" title="@r.StoresAcc" aria-label="Acc" disabled="@(!Model.CanEdit)" /></td>
+                        <td class="x"><input class="form-control lp-w" name="rows[@i].Ax" value="@r.Ax" title="@r.Ax" aria-label="AX" disabled="@(!Model.CanEdit)" /></td>
+                        <td class="x"><input class="form-control lp-w" name="rows[@i].Button" value="@r.Button" title="@r.Button" aria-label="Button" disabled="@(!Model.CanEdit)" /></td>
+                        <td class="x"><input class="form-control lp-w" name="rows[@i].FixedEtd" value="@r.FixedEtd" title="@r.FixedEtd" aria-label="Fixed ETD" disabled="@(!Model.CanEdit)" /></td>
+                        @if (Model.Region == OrderBookRegion.International)
+                        {
+                            <td class="x"><input class="form-control lp-w" name="rows[@i].Pp" value="@r.Pp" title="@r.Pp" aria-label="PP" disabled="@(!Model.CanEdit)" /></td>
+                            <td class="x"><input class="form-control lp-w" name="rows[@i].SizeSet" value="@r.SizeSet" title="@r.SizeSet" aria-label="Size Set" disabled="@(!Model.CanEdit)" /></td>
+                            <td class="x"><input class="form-control lp-w" name="rows[@i].PpMeeting" value="@r.PpMeeting" title="@r.PpMeeting" aria-label="PP Meeting" disabled="@(!Model.CanEdit)" /></td>
+                        }
+                        @{ var own = r.ExtraValues(); }
+                        @foreach (var col in Model.Columns)
+                        {
+                            if (col.Formula != null)
+                            {
+                                <td class="x lp-num" title="= @col.Formula">@PlanFormula.Text(PlanFormula.Value(col.Formula, calc))</td>
+                                continue;
+                            }
+                            <td class="x"><input class="form-control lp-w" name="rows[@i].Extra[@col.Id]" value="@own.GetValueOrDefault(col.Id.ToString())" title="@own.GetValueOrDefault(col.Id.ToString())" aria-label="@col.Name" disabled="@(!Model.CanEdit)" /></td>
+                        }
+                        <td>
+                            @if (r.Completed) { <span class="lp-chip done">Complete</span> }
+                            else if (d?.Late == true) { <span class="lp-chip late">Late @(d.Stock.DayNumber - r.Etd!.Value.DayNumber)d</span> }
+                            else if (matRows.Contains(r)) { <span class="lp-chip mat">Material</span> }
+                            else if (r.OutputQty > 0) { <span class="lp-chip sew">Sewing</span> }
+                            else if (d != null && r.Etd is { } due2) { <span class="lp-chip ok" title="Days to spare before the buyer's ETD">On time +@(due2.DayNumber - d.Stock.DayNumber)d</span> }
+                            else { <span class="lp-chip plan">No ETD</span> }
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    </form>
+    <datalist id="lpOk"><option value="OK"></option><option value="Pending"></option></datalist>
+    <datalist id="lpStatus"><option value="Cut"></option><option value="WIP"></option><option value="Complete"></option></datalist>
+    <form method="post" action="/LinePlan/Reorder" id="lpOrderForm">@Html.AntiForgeryToken()<input type="hidden" name="lineId" value="@line.Id" /></form>
+    }
+}
+
+@section Scripts {
+<script>
+(() => {
+    // view: key or all columns (remembered), search, late only, material colours
+    const table = document.querySelector('.lp-table'), cols = document.getElementById('lpCols');
+    const find = document.getElementById('lpFind'), tiles = document.querySelectorAll('button.lp-tile');
+    const showCols = all => { table.classList.toggle('lp-key', !all); cols.textContent = all ? 'Show key columns' : 'Show all columns'; };
+    if (table && cols) {
+        showCols(localStorage.getItem('lpAllCols') !== '0');
+        cols.addEventListener('click', () => { const all = table.classList.contains('lp-key'); localStorage.setItem('lpAllCols', all ? '1' : '0'); showCols(all); });
+        let flag = '', tag = '', cat = '';
+        const filter = () => {
+            const q = find.value.trim().toLowerCase();
+            table.querySelectorAll('tbody tr[data-id]').forEach(tr => tr.hidden = (cat && tr.dataset.cat !== cat) || (tag && tr.dataset.tag !== tag) || (flag && !tr.dataset.flags.split(' ').includes(flag)) || (q && !tr.textContent.toLowerCase().includes(q)));
+        };
+        find.addEventListener('input', filter);
+        const colours = document.querySelectorAll('.lp-legend button[data-tag]'), allRows = document.getElementById('lpAllRows');
+        const pick = key => {
+            tag = key;
+            colours.forEach(x => { x.classList.toggle('on', x.dataset.tag === tag); x.setAttribute('aria-pressed', x.dataset.tag === tag); });
+            if (allRows) allRows.hidden = !tag;
+            filter();
+        };
+        colours.forEach(b => b.addEventListener('click', () => pick(tag === b.dataset.tag ? '' : b.dataset.tag)));
+        allRows?.addEventListener('click', () => pick(''));
+        const catCards = document.querySelectorAll('.lp-cat');
+        catCards.forEach(c => c.addEventListener('click', () => {
+            cat = cat === c.dataset.cat ? '' : c.dataset.cat;
+            catCards.forEach(x => { x.classList.toggle('on', x.dataset.cat === cat); x.setAttribute('aria-pressed', x.dataset.cat === cat); });
+            filter();
+        }));
+        table.querySelectorAll('select.lp-tag').forEach(sel => sel.addEventListener('change', () => {
+            const o = sel.selectedOptions[0], colour = o.dataset.colour;
+            sel.style.setProperty('--tag', colour || 'var(--surface)'); sel.title = o.text;
+            sel.closest('tr').dataset.tag = sel.value; sel.closest('td').classList.toggle('lp-tagged', !!colour);
+            sel.closest('tr').style.setProperty('--tag', colour || 'transparent');
+        }));
+        find.addEventListener('keydown', ev => ev.key === 'Enter' && ev.preventDefault());
+        tiles.forEach(t => t.addEventListener('click', () => { flag = flag === t.dataset.flag ? '' : t.dataset.flag; tiles.forEach(x => x.classList.toggle('on', x.dataset.flag === flag)); filter(); }));
+    }
+    const paint = i => { const v = i.value.trim().toLowerCase(); i.classList.toggle('m-ok', v.startsWith('ok')); i.classList.toggle('m-wait', v !== '' && !v.startsWith('ok')); };
+    document.querySelectorAll('.lp-m').forEach(i => { paint(i); i.addEventListener('input', () => paint(i)); });
+    document.querySelectorAll('.lp-code').forEach(i => i.addEventListener('input', () => i.style.width = Math.max(7, Math.ceil(i.value.length * 1.12) + 3) + 'ch'));
+    document.querySelector('.lp-lines .on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+
+    // holiday calendar: one year at a time
+    document.querySelectorAll('[data-cal-year]').forEach(b => b.addEventListener('click', () => {
+        const year = b.dataset.calYear;
+        document.querySelectorAll('.lp-month[data-year]').forEach(m => m.hidden = m.dataset.year !== year);
+        document.querySelectorAll('[data-cal-state]').forEach(s => { s.hidden = s.dataset.calState !== year; s.classList.toggle('d-flex', !s.hidden); });
+        document.querySelectorAll('[data-cal-year]').forEach(x => { x.classList.toggle('btn-secondary', x === b); x.classList.toggle('btn-outline-secondary', x !== b); });
+    }));
+
+    // added columns go where the planner put them: table, new order window and row window
+    const standard = @(Json.Serialize(LineLoom.Domain.PlanColumns.Headings));
+    const placeOf = text => { const at = (text || '').indexOf(':'); return at < 0 ? null : { before: text.slice(0, at) === 'before', anchor: text.slice(at + 1) }; };
+    // the anchor, then its neighbours (left when "after", right when "before") for places that have no such field
+    const anchors = place => {
+        const i = standard.indexOf(place.anchor);
+        if (i < 0) return [place.anchor];
+        return place.before ? standard.slice(i) : standard.slice(0, i + 1).reverse();
+    };
+    if (table) {
+        const headRow = table.tHead.rows[0], rows = [...table.querySelectorAll('tbody tr[data-id]')];
+        const qnty = [...headRow.cells].findIndex(th => th.textContent.trim() === 'Qnty');
+        rows.forEach(tr => [...tr.cells].slice(0, qnty + 1).forEach(td => td.classList.add('lp-fill')));
+        headRow.querySelectorAll('th[data-custom]').forEach(th => {
+            const place = placeOf(th.dataset.place); if (!place) return;
+            const from = th.cellIndex;
+            const target = [...headRow.cells].find(x => x !== th && (x.title && x.classList.contains('g-mat') ? x.title : x.textContent).trim() === place.anchor);
+            if (!target) return;
+            const to = target.cellIndex + (place.before ? 0 : 1);
+            rows.forEach(tr => {
+                const cell = tr.cells[from], neighbour = tr.cells[target.cellIndex];
+                cell.classList.toggle('lp-fill', neighbour.classList.contains('lp-fill'));
+                tr.insertBefore(cell, tr.cells[to] || null);
+            });
+            headRow.insertBefore(th, headRow.cells[to] || null);
+        });
+    }
+    {
+        const form = document.getElementById('lpRowForm');
+        const inputs = { 'CT': 'Ct', 'Cust': 'Cust', 'Prio': 'Prio', 'Specification': 'Specification', 'MIE PO': 'MiePo', 'D365 PO': 'D365Po', 'Model': 'Model', 'Description': 'Description', 'Fabric Qul': 'FabricQul', 'Color': 'Color', 'Sw mn': 'Smv', 'ETD': 'Etd', 'Confirmed': 'Confirmed', 'EXW': 'Exw', 'Qnty': 'Qty', 'Planned Effi %': 'PlannedEff', 'Eff%': 'Eff', 'Colour': 'Tag', 'Fab': 'Fab', 'Fab ETA': 'FabEta', 'Sewing Trims': 'SewingTrims', 'Sewing ETA': 'SewingEta', 'Zip': 'Zip', 'Zip ETA': 'ZipEta', 'Thread': 'Thread', 'Thread ETA': 'ThreadEta', 'Packing Trims': 'PackingTrims', 'Packing ETA': 'PackingEta', 'Note': 'Note', 'BL Comments': 'BlComments', 'Backlog': 'Backlog', 'ACT ETD': 'ActEtd', 'Status': 'SheetStatus', 'Stores Fab': 'StoresFab', 'Acc': 'StoresAcc', 'AX': 'Ax', 'Button': 'Button','Fixed ETD': 'FixedEtd', 'PP': 'Pp', 'Size Set': 'SizeSet', 'PP Meeting': 'PpMeeting', 'cut': 'CutQty', 'input': 'InputQty', 'output': 'OutputQty' };
+        form?.querySelectorAll('label[data-column]').forEach(label => {
+            const place = placeOf(label.dataset.place); if (!place) return;
+            for (const name of anchors(place)) {
+                const target = [...form.querySelectorAll('label[data-column]')].find(l => l !== label && l.dataset.column === name) || form.elements['r.' + inputs[name]]?.closest('label');
+                if (target) { target[place.before ? 'before' : 'after'](label); break; }
+            }
+        });
+        form?.querySelectorAll('details').forEach(d => { const g = d.querySelector('.lp-add-grid'); if (g && !g.querySelector('label')) d.remove(); });
+    }
+
+    // click a row: the whole order in one window; edits are written back into the row, so the normal save keeps them
+    if (table) {
+        const pop = document.createElement('dialog');
+        pop.className = 'lp-pop';
+        pop.innerHTML = '<div class="lp-pop-head"><div class="lp-pop-top"><h5 class="flex-grow-1"></h5><button type="button" data-go="-1" title="Previous order">‹</button><button type="button" data-go="1" title="Next order">›</button><button type="button" data-close title="Close">✕</button></div><div class="lp-pop-chips"></div><div class="lp-pop-prog"><span></span><div><i></i></div><span></span></div></div><div class="lp-pop-body"></div><div class="lp-pop-foot"></div>';
+        document.body.appendChild(pop);
+        let current = null, before = [];
+        const controls = tr => [...tr.querySelectorAll('input:not([type=hidden]), select, textarea')];
+        const changed = () => before.some(([c, v]) => c.value !== v);
+        const restore = () => before.forEach(([c, v]) => { if (c.value !== v) { c.value = v; ['input', 'change'].forEach(t => c.dispatchEvent(new Event(t, { bubbles: true }))); } });
+        const leave = () => { if (changed() && !confirm('Discard the changes you have not saved?')) return false; restore(); return true; };
+        const saveRow = () => {
+            const form = document.getElementById('lpDaily');
+            table.querySelectorAll('tbody tr[data-id]').forEach(tr => tr.querySelectorAll('input, select, textarea').forEach(c => {
+                if (tr !== current) c.disabled = true; else if (c.name) c.name = c.name.replace(/^rows\[\d+\]/, 'rows[0]');
+            }));
+            form.submit();
+        };
+        controls(table).forEach(c => c.tabIndex = -1);
+        table.querySelectorAll('tbody tr[data-id]').forEach(tr => {
+            tr.tabIndex = 0;
+            tr.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); show(tr); } });
+        });
+        const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
+        const heads = () => [...table.tHead.rows[0].cells].map(th => ({ name: (th.title && th.classList.contains('g-mat') ? th.title : th.textContent).trim(), mat: th.classList.contains('g-mat'), custom: !!th.dataset.custom, place: th.dataset.place || '' }));
+        const control = source => {
+            const copy = source.cloneNode(true);
+            copy.removeAttribute('name'); copy.removeAttribute('style'); copy.removeAttribute('list');
+            copy.className = source.tagName === 'SELECT' ? 'form-select form-select-sm' : 'form-control form-control-sm';
+            copy.value = source.value;
+            const send = () => { source.value = copy.value; ['input', 'change'].forEach(t => source.dispatchEvent(new Event(t, { bubbles: true }))); };
+            copy.addEventListener('input', send); copy.addEventListener('change', send);
+            return copy;
+        };
+        const show = tr => {
+            current = tr;
+            before = controls(tr).map(c => [c, c.value]);
+            const cells = [...tr.cells], names = heads();
+            const text = i => (cells[i]?.textContent || '').replace('✎', '').trim();
+            const at = name => names.findIndex(h => h.name === name);
+            const val = name => text(at(name)) || '-';
+            const input = i => cells[i]?.querySelector('select, textarea, input:not([type=hidden])');
+            const used = new Set(['Alert']);
+            const field = (name, label) => {
+                const i = at(name); used.add(name);
+                const box = el('div'), source = input(i);
+                box.dataset.name = name;
+                if (label) box.append(el('label', '', label));
+                box.append(source ? control(source) : el('output', '', text(i) || '-'));
+                return box;
+            };
+            const section = (icon, title, colour) => {
+                const sec = el('section'); sec.style.setProperty('--c', colour);
+                const h = el('h6'); h.append(el('i', '', icon), el('span', '', title)); sec.append(h);
+                body.append(sec); return sec;
+            };
+
+            // header
+            pop.querySelector('h5').textContent = 'Model ' + val('Model') + ' · ' + val('Description');
+            const chips = pop.querySelector('.lp-pop-chips'); chips.textContent = '';
+            const state = val('Alert');
+            const st = el('span', 'st', state);
+            st.style.setProperty('--c', state.startsWith('Late') ? '#b91c1c' : state === 'Material' ? '#b45309' : '#15803d');
+            chips.append(st, ...['MIE PO', 'D365 PO', 'Color', 'Cust', 'Line'].filter(n => text(at(n))).map(n => el('span', '', (n === 'Color' ? 'Colour' : n) + ' ' + text(at(n)))));
+            const number = name => Number((input(at(name))?.value ?? text(at(name))).replace(/,/g, '')) || 0;
+            const prog = pop.querySelectorAll('.lp-pop-prog > *');
+            const paintProgress = () => {
+                const qty = number('Qnty'), made = number('output'), pct = qty ? Math.min(100, Math.floor(made * 100 / qty)) : 0;
+                prog[0].textContent = pct + '% sewn';
+                prog[1].firstChild.style.width = pct + '%';
+                prog[2].textContent = made.toLocaleString() + ' of ' + qty.toLocaleString() + ' pcs';
+            };
+            paintProgress();
+            const body = pop.querySelector('.lp-pop-body');
+            body.textContent = '';
+
+            // plan timeline
+            const plan = section('📅', 'Plan timeline', '#0f766e');
+            const time = el('div', 'lp-time');
+            [['Marker ready date', 'Marker', '#64748b'], ['Cut', 'Cut', '#0ea5e9'], ['Input', 'Input', '#6366f1'], ['Output', 'Sewing ends', '#7c3aed'], ['Stock', 'In stock', '#0f766e'], ['ETD', 'ETD', state.startsWith('Late') ? '#dc2626' : '#16a34a']].forEach(([name, label, colour]) => {
+                used.add(name);
+                const step = el('div', 'lp-step'); step.style.setProperty('--c', colour);
+                step.append(el('b', '', val(name)), el('small', '', label)); time.append(step);
+            });
+            const facts = el('div', 'lp-facts');
+            ['Days', 'RE-W', 'week', 'Date', 'Confirmed', 'EXW', 'ACT ETD', 'Holidays'].forEach(name => {
+                used.add(name);
+                if (!text(at(name))) return;
+                const f = el('span'); f.append(el('em', '', name), text(at(name))); facts.append(f);
+            });
+            plan.append(time, facts);
+
+            // daily quantities
+            const day = section('✏️', 'Daily update', '#4f46e5');
+            const qty = el('div', 'lp-qty');
+            [['cut', 'Cut'], ['input', 'Input'], ['output', 'Output'], ['balance', 'Balance']].forEach(([name, label]) => qty.append(field(name, label)));
+            day.append(qty);
+            qty.addEventListener('input', paintProgress);
+            const colourRow = el('div', 'lp-pop-grid mt-2'); colourRow.style.setProperty('--w', '240px');
+            colourRow.append(field('Colour', 'Colour key'), field('to be produced', 'Minutes to be produced'));
+            day.append(colourRow);
+
+            // materials: one row each, code beside its ETA
+            const mat = section('🧵', 'Materials', '#b45309');
+            const mats = el('div', 'lp-mats');
+            mats.append(el('span', 'h', 'Material'), el('span', 'h', 'Status / reference'), el('span', 'h', 'ETA'));
+            [['Fab', 'Fabric', 'Fab ETA'], ['Sewing Trims', 'Sewing trims', 'Sewing ETA'], ['Zip', 'Zip', 'Zip ETA'], ['Thread', 'Thread', 'Thread ETA'], ['Packing Trims', 'Packing trims', 'Packing ETA']].forEach(([name, label, eta]) => {
+                const tag = el('span', 'n', label), main = field(name), box = main.querySelector('input, textarea');
+                const paint = () => {
+                    const v = (box ? box.value : main.textContent).trim().toLowerCase(), ok = v.startsWith('ok'), wait = v !== '' && v !== '-' && !ok;
+                    box?.classList.toggle('m-ok', ok); box?.classList.toggle('m-wait', wait);
+                    tag.style.setProperty('--c', ok ? '#22c55e' : wait ? '#f59e0b' : '#cbd5e1');
+                };
+                box?.addEventListener('input', paint); paint();
+                mats.append(tag, main, field(eta));
+            });
+            mat.append(mats);
+
+            const grid = (sec, list, width) => { const g = el('div', 'lp-pop-grid'); g.style.setProperty('--w', width); list.forEach(n => g.append(field(n, n))); sec.append(g); };
+            grid(section('📝', 'Notes', '#64748b'), ['Note', 'BL Comments', 'Backlog', 'Status', 'Stores Fab', 'Acc', 'AX', 'Button', 'Fixed ETD', 'PP', 'Size Set', 'PP Meeting'].filter(n => at(n) >= 0), '270px');
+            if (names.some(h => h.custom)) {
+                const own = el('div', 'lp-pop-grid'); own.style.setProperty('--w', '220px');
+                names.forEach((h, i) => { if (!h.custom) return; const box = el('div'), source = input(i); box.dataset.name = h.name; box.dataset.place = h.place; box.append(el('label', '', h.name), source ? control(source) : el('output', '', text(i) || '-')); own.append(box); });
+                section('➕', 'Your columns', '#0891b2').append(own);
+            }
+            grid(section('📦', 'Order details', '#1e293b'), names.filter(h => !h.custom).map(h => h.name).filter(n => !used.has(n)), '150px');
+
+            // move each added field beside its column (the material and quantity grids keep their own layout)
+            body.querySelectorAll('[data-place]').forEach(box => {
+                const place = placeOf(box.dataset.place); if (!place) return;
+                for (const name of anchors(place)) {
+                    const target = [...body.querySelectorAll('.lp-pop-grid > [data-name]')].find(b => b !== box && b.dataset.name === name);
+                    if (target) { target[place.before ? 'before' : 'after'](box); break; }
+                }
+            });
+            body.querySelectorAll('section').forEach(sec => { const g = sec.querySelector(':scope > .lp-pop-grid'); if (g && sec.children.length === 2 && !g.children.length) sec.remove(); });
+            const foot = pop.querySelector('.lp-pop-foot');
+            foot.textContent = '';
+            const link = tr.querySelector('a[href*="edit="]');
+            if (link) { const a = el('a', 'btn btn-sm btn-outline-secondary', '✎ Change / move / delete order'); a.href = link.href; foot.append(a); }
+            foot.append(el('span', 'flex-grow-1'));
+            const close = el('button', 'btn btn-sm btn-outline-secondary', 'Close'); close.type = 'button'; close.addEventListener('click', () => { if (leave()) pop.close(); }); foot.append(close);
+            if (document.getElementById('lpDaily').dataset.can) { const b = el('button', 'btn btn-sm btn-primary', '💾 Save this order'); b.type = 'button'; b.addEventListener('click', saveRow); foot.append(b); }
+            if (!pop.open) pop.showModal();
+            body.scrollTop = 0;
+        };
+        table.addEventListener('click', ev => {
+            const tr = ev.target.closest('tbody tr[data-id]');
+            if (tr && !ev.target.closest('a, button')) show(tr);
+        });
+        pop.querySelector('[data-close]').addEventListener('click', () => { if (leave()) pop.close(); });
+        pop.addEventListener('cancel', ev => { if (!leave()) ev.preventDefault(); });
+        pop.addEventListener('click', ev => { if (ev.target === pop && leave()) pop.close(); });
+        pop.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => {
+            const visible = [...table.querySelectorAll('tbody tr[data-id]')].filter(r => !r.hidden);
+            const next = visible[visible.indexOf(current) + Number(b.dataset.go)];
+            if (next && leave()) show(next);
+        }));
+    }
+
+    // the add / change order window
+    const orderBox = document.getElementById('lpOrder');
+    if (orderBox) {
+        const shut = () => { if (orderBox.dataset.home) location.href = orderBox.dataset.home; else orderBox.close(); };
+        document.getElementById('lpAddBtn')?.addEventListener('click', () => {
+            // while an order is being changed the button leaves that first
+            if (orderBox.dataset.home) { location.href = orderBox.dataset.home; return; }
+            orderBox.showModal();
+        });
+        orderBox.querySelectorAll('[data-shut]').forEach(b => b.addEventListener('click', shut));
+        orderBox.addEventListener('cancel', ev => { ev.preventDefault(); shut(); });
+        // a needed field inside a folded part opens it
+        orderBox.addEventListener('invalid', ev => { const d = ev.target.closest('details'); if (d) d.open = true; }, true);
+        if (orderBox.dataset.open) orderBox.showModal();
+    }
+
+    // drag a row: the new sequence is saved and every date is worked out again
+    let moving = null;
+    const body = document.querySelector('.lp-table tbody');
+    body?.addEventListener('dragstart', ev => { moving = ev.target.closest('tr[draggable=true]'); moving?.classList.add('drag'); });
+    body?.addEventListener('dragover', ev => {
+        const row = ev.target.closest('tr[data-id]'); if (!moving || !row || row === moving) return;
+        ev.preventDefault();
+        const after = ev.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2;
+        body.insertBefore(moving, after ? row.nextSibling : row);
+    });
+    body?.addEventListener('drop', ev => ev.preventDefault());
+    body?.addEventListener('dragend', () => {
+        if (!moving) return; moving.classList.remove('drag'); moving = null;
+        const form = document.getElementById('lpOrderForm');
+        body.querySelectorAll('tr[data-id]').forEach(tr => { const i = document.createElement('input'); i.type = 'hidden'; i.name = 'ids'; i.value = tr.dataset.id; form.appendChild(i); });
+        form.submit();
+    });
+
+    // type a PO: the order book fills the order in
+    const po = document.getElementById('lpPo'), pick = document.getElementById('lpPick'), form = document.getElementById('lpRowForm');
+    if (!po) return;
+    let found = [];
+    const set = (name, v) => { form.elements['r.' + name].value = v ?? ''; };
+    const fill = o => {
+        set('MiePo', o.miePo); set('D365Po', o.d365Po); set('Model', o.model); set('Description', o.description); set('FabricQul', o.fabricQul);
+        set('Color', o.color); set('Smv', o.smv || ''); set('Etd', o.etd); set('Qty', o.qty); set('OutputQty', o.produced);
+        form.elements['r.Model'].dispatchEvent(new Event('input'));
+    };
+    // a model of the Order Book Master brings its Sw mn, fabric and description
+    const models = new Map((@(Json.Serialize(Model.Models))).map(m => [m.name.toLowerCase(), m]));
+    // a model that is not in the master yet can be added with the order
+    const newModel = document.getElementById('lpNewModel');
+    const checkNew = () => { const v = form.elements['r.Model'].value.trim().toLowerCase(); newModel.hidden = v === '' || models.has(v); newModel.querySelector('input').disabled = newModel.hidden; };
+    form.elements['r.Model'].addEventListener('input', checkNew);
+    form.elements['r.Model'].addEventListener('change', checkNew);
+    checkNew();
+    form.elements['r.Model'].addEventListener('change', ev => {
+        const m = models.get(ev.target.value.trim().toLowerCase());
+        if (!m) return;
+        if (m.smv) set('Smv', m.smv);
+        if (m.fabricQul) set('FabricQul', m.fabricQul);
+        if (m.description) set('Description', m.description);
+    });
+    po.addEventListener('change', async () => {
+        const r = await fetch('/LinePlan/FindPo?region=@slug&po=' + encodeURIComponent(po.value.trim()));
+        found = r.ok ? await r.json() : [];
+        pick.replaceChildren(...(found.length ? found : [null]).map((o, i) => new Option(o ? `${o.book}: ${o.model} ${o.color ?? ''} · ${o.qty}` : 'Not in order book', i)));
+        pick.disabled = found.length === 0;
+        if (found.length) fill(found[0]);
+    });
+    pick.addEventListener('change', () => found[pick.value] && fill(found[pick.value]));
+    const known = new Set([...document.querySelectorAll('#lpPos option')].map(o => o.value));
+    po.addEventListener('input', ev => { if (!ev.inputType || ev.inputType === 'insertReplacementText') { if (known.has(po.value)) po.dispatchEvent(new Event('change')); } });
+})();
+</script>
+}

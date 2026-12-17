@@ -51,7 +51,7 @@
     const recent = () => JSON.parse(localStorage.getItem('ll.recent') || '[]');
     // remember visited pages (by title) for the empty-query list
     (() => {
-        const t = document.title.replace(/ - LineLoom$/, '').trim(); if (!t || /sign in/i.test(t)) return;
+        const t = document.title.replace(/ - SewPlan Pro$/, '').trim(); if (!t || /sign in/i.test(t)) return;
         const r = recent().filter(x => x.title !== t);   // one entry per page; the latest visit (with its filters) wins
         r.unshift({ title: t, url: location.pathname + location.search }); localStorage.setItem('ll.recent', JSON.stringify(r.slice(0, 6)));
     })();

@@ -20,6 +20,8 @@ public partial class PlanningService
     };
     public const string SewingColor = "#bfdbfe";
 
+   
+
     public static ProcessDef Process(string name) => Processes.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
         ?? throw PlanException.NotFound("Process");
 

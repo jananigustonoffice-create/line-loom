@@ -1,0 +1,198 @@
+@model LineLoom.Controllers.PlacementVm
+@using LineLoom.Domain
+@using LineLoom.Controllers
+@using System.Globalization
+@{
+    var book = Model.Region == OrderBookRegion.SL ? "SL" : "MM";
+    var slug = OrderBookRules.Slug(Model.Region);
+    ViewData["Title"] = book + " where to place an order";
+    var inv = CultureInfo.InvariantCulture;
+    string D(DateOnly d) => d.ToString("dd MMM yy", inv);
+    string N(int v) => v.ToString("N0", inv);
+    var asked = !string.IsNullOrEmpty(Model.Category);
+    var etd = Model.Etd;
+    var check = Model.Asked && Model.Problem == null && etd != null;
+    var qty = Model.Qty ?? 0;
+    var best = Model.Choices.FirstOrDefault();
+    var next = Model.Choices.FirstOrDefault(c => c.Option.OnTime);
+    var shown = Model.Choices.Take(5).ToList();
+    string Name(PlacementOption o) => $"{o.Line.Factory} · {o.Line.Name}";
+}
+<style>
+    .pl-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: .85rem 1rem; margin-bottom: .7rem; min-width: 0; }
+    .pl-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: .7rem; align-items: end; }
+    .pl-form label { font-size: .72rem; font-weight: 800; text-transform: uppercase; opacity: .75; min-width: 0; } .pl-form .form-control, .pl-form .form-select { width: 100%; min-width: 0; } .pl-form .btn { min-height: 36px; font-weight: 700; }
+    .pl-verdict { border-radius: 16px; padding: .9rem 1.1rem; color: #fff; background: var(--c); margin-bottom: .8rem; box-shadow: 0 6px 18px rgba(15,23,42,.16); }
+    .pl-verdict b { display: block; font-size: 1.25rem; font-weight: 800; } .pl-verdict a { color: #fff; font-weight: 700; }
+    .pl-line { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr) minmax(0, 1.8fr); gap: .8rem 1.2rem; background: var(--surface); border: 1px solid var(--line); border-left: 8px solid var(--c); border-radius: 14px; padding: .75rem 1rem; margin-bottom: .6rem; min-width: 0; }
+    .pl-line > div { min-width: 0; overflow-wrap: anywhere; }
+    .pl-rank { display: inline-grid; place-items: center; width: 1.7rem; height: 1.7rem; border-radius: 50%; background: #4338ca; color: #fff; font-weight: 800; margin-right: .45rem; }
+    .pl-name { font-weight: 800; font-size: 1rem; }
+    .pl-score { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: .35rem 0 .25rem; } .pl-score i { display: block; height: 100%; background: #4338ca; }
+    .pl-facts { font-size: .78rem; opacity: .8; }
+    .pl-partial { border: 2px solid #0f766e; border-left-width: 8px; border-radius: 16px; background: color-mix(in srgb, #0f766e 8%, var(--surface)); padding: .85rem 1.1rem; margin-bottom: .8rem; }
+    .pl-partial h5 { font-weight: 800; margin-bottom: .5rem; } .pl-partial h5 em { font-style: normal; background: #16a34a; color: #fff; border-radius: 999px; padding: .05rem .7rem; font-size: .75rem; vertical-align: middle; margin-left: .4rem; }
+    .pl-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: .6rem; margin-bottom: .6rem; }
+    .pl-part { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: .55rem .8rem; min-width: 0; overflow-wrap: anywhere; } .pl-part b { display: block; font-size: 1.25rem; } .pl-part small { font-weight: 800; text-transform: uppercase; opacity: .7; font-size: .7rem; }
+    .pl-ask { width: 100%; font-size: .85rem; }
+    .pl-yes, .pl-no, .pl-free { display: inline-block; border-radius: 10px; padding: .25rem .75rem; font-weight: 800; font-size: .95rem; }
+    .pl-yes { background: #16a34a; color: #fff; } .pl-no { background: #dc2626; color: #fff; } .pl-free { background: #e0e7ff; color: #3730a3; }
+    .pl-ways { list-style: none; padding: 0; margin: 0; font-size: .83rem; }
+    .pl-ways li { padding: .3rem 0; border-bottom: 1px dashed var(--line); } .pl-ways li:last-child { border-bottom: 0; }
+    @@media (max-width: 899.98px) { .pl-line { grid-template-columns: 1fr 1fr; } .pl-line > :last-child { grid-column: 1 / -1; } }
+    @@media (max-width: 767.98px) { .pl-form { grid-template-columns: 1fr 1fr; } .pl-form > :first-child, .pl-form .btn { grid-column: 1 / -1; } .pl-form .btn { min-height: 46px; } }
+    @@media (max-width: 479.98px) { .pl-line { grid-template-columns: 1fr; } }
+</style>
+
+<div class="d-flex flex-wrap gap-2 mb-2">
+    <a class="btn btn-sm btn-outline-secondary" href="/PlanDashboard/@slug">‹ Back to planning dashboard</a>
+    <span class="flex-grow-1"></span>
+    <a class="btn btn-sm @(Model.Region == OrderBookRegion.SL ? "btn-secondary" : "btn-outline-secondary")" href="/Placement/SL">SL</a>
+    <a class="btn btn-sm @(Model.Region == OrderBookRegion.SL ? "btn-outline-secondary" : "btn-secondary")" href="/Placement/International">MM</a>
+</div>
+
+<div class="pl-card">
+    <form method="get" class="pl-form" data-no-fold>
+        <label>Category
+            <select name="category" class="form-select form-select-sm">
+                <option value="">(any)</option>
+                @foreach (var c in Model.Categories) { <option value="@c" selected="@string.Equals(c, Model.Category, StringComparison.OrdinalIgnoreCase)">@c</option> }
+            </select>
+        </label>
+        <label>Model (if a repeat)<input name="model" maxlength="60" class="form-control form-control-sm" value="@Model.Model" /></label>
+        <label>Qnty<input name="qty" type="number" min="1" max="1000000" class="form-control form-control-sm" value="@Model.Qty" /></label>
+        <label>Sw mn<input name="smv" type="number" step="0.01" min="0.01" class="form-control form-control-sm" value="@(Model.UsedTypicalSmv ? null : Model.Smv?.ToString("0.##", inv))" placeholder="@(Model.TypicalSmv is { } t ? "usual " + t.ToString("0.##", inv) : "")" /></label>
+        <label>ETD<input name="etd" type="date" class="form-control form-control-sm" value="@etd?.ToString("yyyy-MM-dd", inv)" /></label>
+        <button class="btn btn-sm btn-primary">Check capacity</button>
+    </form>
+</div>
+
+@if (Model.Problem != null) { <div class="alert alert-warning">@Model.Problem</div> }
+else if (best == null) { <div class="alert alert-info">Choose the category, type the quantity and ETD, then click <b>Check capacity</b>.</div> }
+else
+{
+    if (check && best.Option.OnTime)
+    {
+        <div class="pl-verdict" style="--c:#15803d">
+            <b>✓ YES. Give it to @Name(best.Option)</b>
+            Best performance and it has capacity: in stock @D(best.Option.Stock), @best.Option.DaysToSpare days before the ETD. <a href="/LinePlan/@(slug)?line=@best.Option.Line.Id">Open line</a>
+        </div>
+    }
+    else if (check)
+    {
+        <div class="pl-verdict" style="--c:#b91c1c">
+            <b>✕ The best line, @Name(best.Option), has NO capacity for this ETD</b>
+            @if (next != null) { <span>Next best line <u>with capacity</u>: <strong>@Name(next.Option)</strong>, in stock @D(next.Option.Stock). Or keep the best line using one of its solutions below.</span> }
+            else if (Model.NewWithCapacity.Count > 0) { <span>No line that runs @Model.Category has capacity. @Name(Model.NewWithCapacity[0].Option) has capacity but never ran it.</span> }
+            else { <span>No line has capacity. Choose a solution below or agree a new date.</span> }
+        </div>
+    }
+    else { <div class="alert alert-info">Best performing lines@(asked ? " for " + Model.Category : ""). Type <b>Qnty</b> and <b>ETD</b> to see which have capacity.</div> }
+
+    if (check && !best.Option.OnTime)
+    {
+        var splitFits = Model.Split.Count > 1 && Model.Split.Max(x => x.Stock) <= etd;
+        if (splitFits)
+        {
+            <div class="pl-partial">
+                <h5>Suggested: split the order. The buyer's ETD stays<em>BEST</em></h5>
+                @string.Join(" + ", Model.Split.Select(x => $"{Name(x.Line)}: {N(x.Qty)} pcs")). All of it is in stock by <b>@D(Model.Split.Max(x => x.Stock))</b>, before the ETD. Check that the lines can share the order.
+            </div>
+        }
+        else if (Model.Partial is { } pp)
+        {
+            var text = $"We can ship {N(pp.FirstQty)} pcs on the original ETD {D(etd!.Value)}. The remaining {N(pp.RestQty)} pcs will be ready by {D(pp.RestStock)} ({pp.DaysLater} days later). Please confirm the revised ETD for the balance.";
+            <div class="pl-partial">
+                <h5>Suggested: partial shipment and a new ETD for the rest<em>BEST</em></h5>
+                <div class="pl-parts">
+                    <div class="pl-part" style="border-left:5px solid #16a34a"><small>1. On the original ETD @D(etd!.Value)</small><b>@N(pp.FirstQty) pcs</b>on <a href="/LinePlan/@(slug)?line=@pp.FirstLine.Line.Id">@Name(pp.FirstLine)</a>, in stock @D(pp.FirstStock)</div>
+                    <div class="pl-part" style="border-left:5px solid #d97706"><small>2. Ask the buyer for a new ETD</small><b>@N(pp.RestQty) pcs by @D(pp.RestStock)</b>on <a href="/LinePlan/@(slug)?line=@pp.RestLine.Line.Id">@Name(pp.RestLine)</a>, @pp.DaysLater days after the ETD@(pp.RestLine.Experience == 0 && asked ? ". This line has not run " + Model.Category + ": confirm." : "")</div>
+                </div>
+                <label class="small fw-bold">Message for the buyer (select and copy)</label>
+                <textarea class="form-control pl-ask" rows="2" readonly onfocus="this.select()">@text</textarea>
+                <div class="small text-muted mt-1">No other order moves. Other ways (move it up, work Sundays) are listed with each line below.</div>
+            </div>
+        }
+        else
+        {
+            <div class="pl-partial">
+                <h5>Suggested: ask the buyer for a new ETD<em>BEST</em></h5>
+                Not enough of the order fits before the ETD on any line to make a partial shipment worthwhile. The earliest the whole order can be in stock is <b>@D(Model.Choices.Concat(Model.NewWithCapacity).Min(c => c.Option.Stock))</b>.
+            </div>
+        }
+    }
+    if (Model.UsedTypicalSmv) { <div class="small text-muted mb-2">Sw mn @Model.Smv?.ToString("0.##", inv) used: the usual figure for @Model.Category.</div> }
+
+    <h6 class="fw-bold">Best performing lines@(asked ? " for " + Model.Category : "")</h6>
+    var rank = 0;
+    foreach (var c in shown)
+    {
+        var o = c.Option;
+        var p = c.Performance;
+        rank++;
+        <div class="pl-line" style="--c:@(!check ? "#4338ca" : o.OnTime ? "#16a34a" : "#dc2626")">
+            <div>
+                <div class="pl-name"><span class="pl-rank">@rank</span>@Name(o)</div>
+                <div class="pl-score" title="Performance @p.Score out of 100"><i style="width:@(p.Score)%"></i></div>
+                <div class="pl-facts">
+                    <b>Performance @p.Score/100</b><br />
+                    @(asked ? $"{N(o.CategoryPcs)} pcs of {Model.Category} · " : "")Eff @((o.Efficiency * 100).ToString("0", inv))% · @p.OnTimePercent% on time @(p.Judged > 0 ? $"(of {p.Judged} completed)" : "(current orders)")
+                    @if (p.SameModel > 0) { <br /><b>Made model @Model.Model before</b> }
+                </div>
+            </div>
+            <div>
+                @if (!check) { <span class="pl-free">Free from @D(o.Start)</span> }
+                else if (o.OnTime) { <span class="pl-yes">✓ Has capacity</span> }
+                else { <span class="pl-no">✕ No capacity</span> }
+                <div class="pl-facts mt-1">
+                    @if (check) { <span>In stock @D(o.Stock)<br />@(o.OnTime ? $"{o.DaysToSpare} days to spare" : $"{-o.DaysToSpare!.Value} days late")<br /></span> }
+                    Booked @o.WeeksBooked weeks · <a href="/LinePlan/@(slug)?line=@o.Line.Id">Open line</a>
+                </div>
+            </div>
+            <div>
+                @if (!check) { <span class="pl-facts">@o.OpenOrders orders waiting, @o.LateNow of them late.</span> }
+                else if (o.OnTime) { <span class="small">Add the order at the end of this line. <b>No other order moves.</b></span> }
+                else
+                {
+                    <div class="small fw-bold">What you can do on this line:</div>
+                    <ul class="pl-ways">
+                        @if (c.MoveUp is { } up)
+                        {
+                            <li>⬆ <b>Move it up</b> to number @up.Position (before model @up.Before.Model): in stock @D(up.Stock).
+                                @(up.NewlyLate.Count == 0 ? "No new late order." : $"{up.NewlyLate.Count} order(s) become late: {string.Join(", ", up.NewlyLate.Take(3).Select(r => r.Model))}{(up.NewlyLate.Count > 3 ? " …" : "")}.")
+                                @(up.LaterStill > 0 ? $"{up.LaterStill} already late order(s) get later." : "")</li>
+                        }
+                        @if (c.Sundays is { } sun) { <li>📅 <b>Work @sun.Days.Count Sunday(s)</b> from @D(sun.Days[0]): in stock @D(sun.Stock). Overtime cost; moves all @book lines in the calendar.</li> }
+                        @if (c.Fits > 0 && c.RestOn is { } r) { <li>✂ <b>Split:</b> @N(c.Fits) pcs here, @N(qty - c.Fits) pcs on @Name(r). Meets the ETD.</li> }
+                        else if (c.Fits > 0) { <li>✂ Only <b>@N(c.Fits)</b> of @N(qty) pcs can be finished here by the ETD.</li> }
+                        <li>🗓 <b>New date:</b> this line can give @D(o.Stock).</li>
+                    </ul>
+                }
+            </div>
+        </div>
+    }
+
+    if (check && Model.Split.Count > 1)
+    {
+        var ready = Model.Split.Max(x => x.Stock);
+        <div class="pl-card"><b>✂ Share it over @Model.Split.Count lines:</b> @string.Join(" + ", Model.Split.Select(x => $"{Name(x.Line)}: {N(x.Qty)} pcs")). All in stock <b>@D(ready)</b>, @(ready <= etd ? "meets the ETD." : "still after the ETD.")</div>
+    }
+    if (check && !best.Option.OnTime && Model.NewWithCapacity.Count > 0)
+    {
+        <div class="pl-card">
+            <b>Lines with capacity that never ran @Model.Category</b> <span class="small text-muted">(confirm they can sew it)</span>
+            @foreach (var c in Model.NewWithCapacity) { <div class="small mt-1"><a href="/LinePlan/@(slug)?line=@c.Option.Line.Id"><b>@Name(c.Option)</b></a>: in stock @D(c.Option.Stock), @c.Option.DaysToSpare days to spare.</div> }
+        </div>
+    }
+    if (Model.Choices.Count > shown.Count)
+    {
+        <details class="mb-2">
+            <summary class="fw-bold">@(Model.Choices.Count - shown.Count) more line(s)</summary>
+            @foreach (var c in Model.Choices.Skip(shown.Count))
+            {
+                <div class="small mt-1"><a href="/LinePlan/@(slug)?line=@c.Option.Line.Id"><b>@Name(c.Option)</b></a> · performance @c.Performance.Score · @(!check ? $"free from {D(c.Option.Start)}" : c.Option.OnTime ? $"has capacity, in stock {D(c.Option.Stock)}" : $"no capacity, {-c.Option.DaysToSpare!.Value} days late")</div>
+            }
+        </details>
+    }
+    <div class="small text-muted">Performance out of 100: pieces of the category 40 · efficiency on it 30 · on time 30 (completed orders with ACT ETD; if none, current orders not late). Capacity: the order added after the line's present orders, checked against the ETD. Nothing is saved.</div>
+}
