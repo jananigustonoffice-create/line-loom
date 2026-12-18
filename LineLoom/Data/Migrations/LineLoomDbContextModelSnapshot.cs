@@ -2191,6 +2191,9 @@ namespace LineLoom.Data.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("nvarchar(40)");
 
+                    b.Property<bool?>("SheetClosed")
+                        .HasColumnType("bit");
+
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uniqueidentifier");
 
@@ -2513,6 +2516,10 @@ namespace LineLoom.Data.Migrations
                     b.Property<DateOnly?>("SheetCut")
                         .HasColumnType("date");
 
+                    b.Property<decimal?>("SheetDays")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("decimal(18,4)");
+
                     b.Property<DateOnly?>("SheetInput")
                         .HasColumnType("date");
 
@@ -2604,6 +2611,46 @@ namespace LineLoom.Data.Migrations
                     b.HasIndex("LineId", "Seq");
 
                     b.ToTable("PlanRows");
+                });
+
+            modelBuilder.Entity("LineLoom.Domain.PoSize", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CreatedBy")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("MiePo")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("Sizes")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "MiePo")
+                        .IsUnique();
+
+                    b.ToTable("PoSizes");
                 });
 
             modelBuilder.Entity("LineLoom.Domain.ProcessMap", b =>

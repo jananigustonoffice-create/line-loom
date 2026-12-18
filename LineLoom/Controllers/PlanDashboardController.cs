@@ -21,7 +21,7 @@ public record DashLine(PlanLine Line, List<DashOrder> Orders, DateOnly? Until)
 }
 
 /// <summary>One order card of the cut plan; the line is named only where several lines are listed together.</summary>
-public record CutPo(PlanRow Row, PlanDates? Dates, string? LineName = null, string? LineUrl = null);
+public record CutPo(PlanRow Row, PlanDates? Dates, PlanLine Line, string? LineName = null, string? LineUrl = null);
 
 public class PlanDashboardVm
 {

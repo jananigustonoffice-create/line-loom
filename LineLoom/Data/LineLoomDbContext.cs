@@ -71,6 +71,7 @@ public class LineLoomDbContext : DbContext
     public DbSet<PlanLine> PlanLines => Set<PlanLine>();
     public DbSet<PlanRow> PlanRows => Set<PlanRow>();
     public DbSet<CutHistory> CutHistory => Set<CutHistory>();
+    public DbSet<PoSize> PoSizes => Set<PoSize>();
     public DbSet<PlanHoliday> PlanHolidays => Set<PlanHoliday>();
     public DbSet<PlanCalendarYear> PlanCalendarYears => Set<PlanCalendarYear>();
 
@@ -145,6 +146,7 @@ public class LineLoomDbContext : DbContext
         mb.Entity<PlanLine>().HasMany(l => l.Rows).WithOne(r => r.Line).HasForeignKey(r => r.LineId);
         mb.Entity<PlanRow>().HasIndex(x => new { x.LineId, x.Seq });
         mb.Entity<CutHistory>().HasIndex(x => new { x.LineId, x.Date });
+        mb.Entity<PoSize>().HasIndex(x => new { x.TenantId, x.MiePo }).IsUnique();
         mb.Entity<PlanHoliday>().HasIndex(x => new { x.TenantId, x.Region, x.Date }).IsUnique();
         mb.Entity<PlanCalendarYear>().HasIndex(x => new { x.TenantId, x.Region, x.Year }).IsUnique();
         mb.Entity<AppUser>().HasMany(u => u.Buyers).WithOne(d => d.User).HasForeignKey(d => d.UserId).OnDelete(DeleteBehavior.Cascade);
@@ -163,6 +165,8 @@ public class LineLoomDbContext : DbContext
                 LineId = e.Entity.LineId, RowId = e.Entity.Id, Date = DateOnly.FromDateTime(DateTime.Now),
                 Cut = Added(nameof(PlanRow.CutQty)), Sent = Added(nameof(PlanRow.SentQty)), Received = Added(nameof(PlanRow.ReceivedQty)), Fed = Added(nameof(PlanRow.InputQty)),
             };
+            var firstCopy = e.Property(x => x.SheetOutput).OriginalValue == null && e.Entity.SheetOutput != null;
+            if (firstCopy) continue;
             if (done.Cut != 0 || done.Sent != 0 || done.Received != 0 || done.Fed != 0) CutHistory.Add(done);
         }
         foreach (var e in ChangeTracker.Entries<Entity>())

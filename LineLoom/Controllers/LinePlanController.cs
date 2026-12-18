@@ -13,6 +13,8 @@ public class LinePlanVm
 {
     public OrderBookRegion Region { get; set; }
     public List<PlanLine> Lines { get; set; } = new();
+    /// <summary>Cut page: MIE PO → size → pieces, for the orders of the factory shown.</summary>
+    public Dictionary<string, Dictionary<string, int>> PoSizes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<Guid, (int Orders, int Pcs, int Late, DateOnly? Until)> Summary { get; set; } = new();
     public PlanLine? Line { get; set; }
     public List<PlanRow> Rows { get; set; } = new();
@@ -135,18 +137,22 @@ public class LinePlanController : AppController
         vm.Line = vm.Lines.FirstOrDefault(l => l.Id == line) ?? vm.Lines.FirstOrDefault();
         if (vm.Line != null)
         {
-            // one list as the planners' sheet: finished and open orders together, in sewing order
-            vm.History = false;
-            vm.Rows = vm.Line.Rows.OrderBy(r => r.Seq).ToList();
+            // the running plan has the open orders only; the completed ones have their own view (tab=history)
+            vm.Rows = vm.Line.Rows.Where(r => r.Completed == vm.History).OrderBy(r => r.Seq).ToList();
             // a line that follows the sheet shows the sheet's dates for finished orders too (History)
             var sheetLine = vm.Line.Rows.Any(r => r.StartAt != null);
-            vm.Dates = LinePlanner.Schedule(vm.Line, vm.Line.Rows.Where(r => sheetLine || !r.Completed), vm.Holidays, Today);
+            vm.Dates = LinePlanner.Schedule(vm.Line, vm.Line.Rows.Where(r => sheetLine || !r.Completed || (region == OrderBookRegion.SL && r.SheetOutput != null)), vm.Holidays, Today);
             vm.Editing = vm.Line.Rows.FirstOrDefault(r => r.Id == edit);
         }
         if (vm.CutPlan && vm.Line != null)
         {
             var ids = vm.Lines.Where(l => l.Factory == vm.Line.Factory).Select(l => l.Id).ToList();
             var from = Today.AddDays(-14);
+            if (region == OrderBookRegion.SL)
+            {
+                var pos = vm.Lines.Where(l => l.Factory == vm.Line.Factory).SelectMany(l => l.Rows).Where(r => !r.Completed && !string.IsNullOrWhiteSpace(r.MiePo)).Select(r => r.MiePo!.Trim()).Distinct().ToList();
+                foreach (var s in await _db.PoSizes.AsNoTracking().Where(s => pos.Contains(s.MiePo)).ToListAsync()) vm.PoSizes[s.MiePo] = s.Values();
+            }
             vm.CutHistory = await _db.CutHistory.AsNoTracking().Where(h => ids.Contains(h.LineId) && h.Date >= from).ToListAsync();
         }
         if (vm.CanEdit && vm.Line != null && !vm.CutPlan)   // the order entry lists are not needed on the cut page
@@ -385,7 +391,10 @@ public class LinePlanController : AppController
             if (h != null)
             {
                 if (PlanCalendarYear.IsLocked(years, h.Date.Year, Today)) return Locked(h.Date.Year);
-                _db.PlanHolidays.Remove(h);
+                // a holiday the Excel dates allow for is kept as an opened day, so that the plan moves back
+                var normal = h.Date.DayOfWeek == DayOfWeek.Sunday;
+                if (h.SheetClosed is { } inSheet && inSheet != normal) h.Closed = normal;
+                else _db.PlanHolidays.Remove(h);
                 _audit.Record("LinePlan", h.Id.ToString(), $"Calendar {h.Date:dd-MM-yyyy}: removed", "Delete");
             }
         }
@@ -525,7 +534,7 @@ public class LinePlanController : AppController
     };
 
     [HttpGet("Export")]
-    public async Task<IActionResult> Export(OrderBookRegion region, string? factory)
+    public async Task<IActionResult> Export(OrderBookRegion region, string? factory, bool oneSheet = false)
     {
         var lines = await _db.PlanLines.AsNoTracking().Where(l => l.Region == region).Include(l => l.Rows).AsSplitQuery().ToListAsync();
         if (!string.IsNullOrEmpty(factory)) lines = lines.Where(l => l.Factory == factory).ToList();
@@ -537,11 +546,11 @@ public class LinePlanController : AppController
         // the added columns go where each was placed; "order" says which value feeds each heading
         var heads = Heads.ToList();
         var order = Enumerable.Range(0, Heads.Length).ToList();
-        for (var n = 0; n < columns.Count; n++)
+        for (var k = 0; k < columns.Count; k++)
         {
-            var place = columns[n].Place?.Replace("Sewing ETA", "Sewing Trims ETA").Replace("Packing ETA", "Packing Trims ETA");
+            var place = columns[k].Place?.Replace("Sewing ETA", "Sewing Trims ETA").Replace("Packing ETA", "Packing Trims ETA");
             var at = PlanColumns.IndexIn(heads, place);
-            heads.Insert(at, columns[n].Name); order.Insert(at, Heads.Length + n);
+            heads.Insert(at, columns[k].Name); order.Insert(at, Heads.Length + k);
         }
         // MM: the MM sheet's order (DEL Confirm after the cargo date) and headings
         var mm = region == OrderBookRegion.International;
@@ -553,18 +562,26 @@ public class LinePlanController : AppController
             heads.Insert(to, "Confirmed"); order.Insert(to, oc);
         }
         using var wb = new XLWorkbook();
+        // one sheet: every line below the other, with the factory first (line names repeat between factories)
+        var shift = oneSheet ? 1 : 0;
+        IXLWorksheet? ws = null;
+        var n = 2;
         foreach (var line in lines.OrderBy(l => l.Factory).ThenBy(l => l.Name.Length).ThenBy(l => l.Name))
         {
+            if (ws == null || !oneSheet)
+            {
             var sheet = new string($"{line.Factory} {line.Name}".Where(c => !"[]:*?/\\".Contains(c)).ToArray());
             if (sheet.Length > 31) sheet = sheet[..31];
             var name = sheet; for (var i = 2; wb.Worksheets.Contains(name); i++) name = sheet[..Math.Min(sheet.Length, 28)] + " " + i;
-            var ws = wb.AddWorksheet(name);
-            for (var i = 0; i < heads.Count; i++) ws.Cell(1, i + 1).Value = Heads.Contains(heads[i]) ? PlanColumns.Label(heads[i], mm, line.Factory) : heads[i];
-            var head = ws.Range(1, 1, 1, heads.Count);
+            ws = wb.AddWorksheet(oneSheet ? "All lines" : name);
+            if (oneSheet) ws.Cell(1, 1).Value = "Factory";
+            for (var i = 0; i < heads.Count; i++) ws.Cell(1, i + 1 + shift).Value = Heads.Contains(heads[i]) ? PlanColumns.Label(heads[i], mm, line.Factory) : heads[i];
+            var head = ws.Range(1, 1, 1, heads.Count + shift);
             head.Style.Font.Bold = true; head.Style.Fill.BackgroundColor = XLColor.FromHtml("#E8ECF8"); head.Style.Alignment.WrapText = true;
             ws.SheetView.FreezeRows(1);
+            n = 2;
+            }
             var dates = LinePlanner.Schedule(line, line.Rows.Where(r => !r.Completed), calendar, Today);
-            var n = 2;
             foreach (var r in line.Rows.Where(r => !r.Completed).OrderBy(r => r.Seq))
             {
                 var d = dates[r.Id];
@@ -572,7 +589,7 @@ public class LinePlanController : AppController
                 var values = new object?[]
                 {
                     line.Name, r.Ct, r.Cust, r.Prio, r.Specification, r.MiePo, r.D365Po, r.Model, r.Description, r.FabricQul, r.Color, r.Smv,
-                    r.Etd is { } e ? LinePlanner.Week(e) : null, PlanColumns.Etd(line, r, d), due is { } w ? LinePlanner.Week(w) : null, due, r.Confirmed, mm ? (PlanColumns.Cargo(line, r, d) is { } cw ? LinePlanner.Week(cw) : null) : r.Exw ?? "w" + LinePlanner.Week(d.Output.AddDays(line.ExFactoryAfter)), mm ? PlanColumns.Cargo(line, r, d) : r.ActEtd ?? d.Output.AddDays(line.ExFactoryAfter),
+                    r.Etd is { } e ? LinePlanner.Week(e) : null, r.Etd, due is { } w ? LinePlanner.Week(w) : null, due, r.Confirmed, mm ? (PlanColumns.Cargo(line, r, d) is { } cw ? LinePlanner.Week(cw) : null) : r.Exw ?? "w" + LinePlanner.Week(d.Output.AddDays(line.ExFactoryAfter)), mm ? PlanColumns.Cargo(line, r, d) : PlanColumns.ActEtd(line, r, d),
                     r.Qty, Math.Round(r.Qty * r.Smv, 2), r.PlannedEff, r.Eff ?? line.Efficiency, d.MarkerReady, d.Cut, d.Input, d.Output, Math.Round(d.Days, 2), d.Stock,
                     r.Fab, r.FabEta, r.SewingTrims, r.SewingEta, r.Zip, r.ZipEta, r.Thread, r.ThreadEta, r.PackingTrims, r.PackingEta,
                     string.Join(", ", (d.ClosedDays ?? Array.Empty<DateOnly>()).Select(h => h.ToString("dd-MMM", CultureInfo.InvariantCulture))), r.Note, r.BlComments,
@@ -584,10 +601,11 @@ public class LinePlanController : AppController
                 foreach (var column in PlanFormula.Changeable) values[Array.IndexOf(Heads, column)] = calc[column];
                 var all = values.Concat(columns.Select(x => x.Formula == null ? own.GetValueOrDefault(x.Id.ToString()) : PlanFormula.Value(x.Formula, calc))).ToArray();
                 values = order.Select(i => all[i]).ToArray();
-                int Col(string name) => heads.IndexOf(name) + 1;
+                int Col(string name) => heads.IndexOf(name) + 1 + shift;
+                if (oneSheet) ws.Cell(n, 1).Value = line.Factory;
                 for (var i = 0; i < values.Length; i++)
                 {
-                    var cell = ws.Cell(n, i + 1);
+                    var cell = ws.Cell(n, i + 1 + shift);
                     switch (values[i])
                     {
                         case null: break;
@@ -601,10 +619,15 @@ public class LinePlanController : AppController
                 ws.Cell(n, Col("Planned Effi %")).Style.NumberFormat.Format = "0%"; ws.Cell(n, Col("Eff%")).Style.NumberFormat.Format = "0%";
                 n++;
             }
-            ws.Columns().AdjustToContents(1, Math.Max(1, n - 1), 6, 30);
+            if (!oneSheet) ws.Columns().AdjustToContents(1, Math.Max(1, n - 1), 6, 30);
+        }
+        if (oneSheet && ws != null)
+        {
+            ws.Range(1, 1, Math.Max(1, n - 1), heads.Count + shift).SetAutoFilter();
+            ws.Columns().AdjustToContents(1, Math.Min(Math.Max(1, n - 1), 500), 6, 30);
         }
         if (!wb.Worksheets.Any()) wb.AddWorksheet("No lines");
         using var ms = new MemoryStream(); wb.SaveAs(ms);
-        return File(ms.ToArray(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", $"PROD.PLAN-{(region == OrderBookRegion.SL ? "SL" : "MM")}-{Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.xlsx");
+        return File(ms.ToArray(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", $"PROD.PLAN-{(region == OrderBookRegion.SL ? "SL" : "MM")}{(oneSheet ? "-All-lines" : "")}-{Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.xlsx");
     }
 }

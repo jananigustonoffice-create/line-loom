@@ -27,8 +27,9 @@ public class PlanSyncState
 
 /// <summary>
 /// Mirrors the production plan workbooks the planners keep in Excel (one file per factory, one sheet per line) into the line plan:
-/// a new order on the sheet is added, a changed one updated, a removed one deleted. Only the facts the planners type are copied;
-/// what the app records itself (cut, input and output counts, cutting tracker, tags) is never touched.
+/// a new order on the sheet is added, a changed one updated, a removed one deleted. The sheet is the master: its typed facts,
+/// its own dates and its cut / input / output counts are copied. An empty count cell leaves the app's figure; the cutting
+/// tracker's other entries and the row colours are never touched.
 /// The factory is the name in the file name; the date in the name is ignored and the newest file of the factory is used.
 /// </summary>
 public class PlanSyncEngine
@@ -97,8 +98,8 @@ public class PlanSyncEngine
     {
         ("Ct", new[] { "ct" }), ("Cust", new[] { "cust" }), ("Prio", new[] { "prio" }), ("Specification", new[] { "specification" }),
         ("MiePo", new[] { "miepo" }), ("D365Po", new[] { "d365po" }), ("Model", new[] { "model" }), ("Description", new[] { "description" }),
-        ("FabricQul", new[] { "fabricqul" }), ("Color", new[] { "color" }), ("Smv", new[] { "swmn" }), ("Etd", new[] { "etd" }),
-        ("Exw", new[] { "exw", "week" }), ("Confirmed", new[] { "comfirmed", "confirmed" }), ("Qty", new[] { "qnty+%", "qnty%" }),
+        ("FabricQul", new[] { "fabricqul" }), ("Color", new[] { "color" }), ("Smv", new[] { "swmn", "smn", "smv" }), ("Etd", new[] { "etd" }),
+        ("Confirmed", new[] { "comfirmed", "confirmed" }), ("Qty", new[] { "qnty+%", "qnty%", "qnty", "qty" }),
         ("PlannedEff", new[] { "plannedeff%", "plannedeffi%" }), ("Eff", new[] { "eff%" }),
         ("Fab", new[] { "fab" }), ("SewingTrims", new[] { "sewingtrim" }), ("Zip", new[] { "zip" }), ("Thread", new[] { "thread" }), ("PackingTrims", new[] { "packingtrim" }), ("Note", new[] { "note" }),
     };
@@ -117,6 +118,8 @@ public class PlanSyncEngine
             foreach (var (field, names) in Headers) if (!col.ContainsKey(field) && names.Contains(h)) col[field] = c;
         }
         if (!col.ContainsKey("MiePo")) { report.Notes.Add($"{tag}: MIE PO column not found, skipped."); return; }
+        Columns(g, hr, col);
+        if (!col.ContainsKey("Qty")) { report.Notes.Add($"{tag}: quantity column not found, skipped."); return; }
 
         var xl = new List<XRow>();
         for (var r = hr + 1; r <= g.LastRow; r++)
@@ -183,6 +186,40 @@ public class PlanSyncEngine
         if (added + updated + gone.Count > 0) report.Notes.Add($"{tag}: {added} added, {updated} changed, {gone.Count} deleted" + (gone.Count > 0 ? $" ({string.Join(", ", gone.Take(8).Select(r => r.MiePo))}{(gone.Count > 8 ? " …" : "")})" : ""));
     }
 
+    /// <summary>
+    /// The columns that several headings share. The sheets head the buyer's date, the EXW week and the actual date all "ETD",
+    /// and use "Cut / Input / Output" both for the dates and, further right, for the pieces done.
+    /// </summary>
+    private static void Columns(XlsxGrid g, int hr, Dictionary<string, int> col)
+    {
+        var heads = Enumerable.Range(1, g.LastColumn).Select(c => (C: c, H: Key(Text(g[hr, c])))).ToList();
+        var after = col.GetValueOrDefault("Qty", col.GetValueOrDefault("Etd"));
+        // the actual ETD is the last "ETD" left of the quantity; the EXW week is the column just before it
+        var act = heads.LastOrDefault(x => x.H == "etd" && (!col.ContainsKey("Qty") || x.C < col["Qty"])).C;
+        if (act > col.GetValueOrDefault("Etd"))
+        {
+            col["ActEtd"] = act;
+            col["Exw"] = act - 1;
+            if (!col.ContainsKey("Qty")) col["Qty"] = act + 1;   // a sheet that leaves the quantity heading empty
+            after = col["Qty"];
+        }
+        int First(string head, int from) => heads.FirstOrDefault(x => x.C > from && x.H == head).C;
+        void Add(string field, int c) { if (c > 0) col[field] = c; }
+        Add("Marker", First("markerreadydate", after));
+        Add("CutDate", First("cut", after)); Add("InputDate", First("input", after)); Add("OutputDate", First("output", after));
+        Add("Days", First("days", after)); Add("Stock", First("stock", after));
+        // the counts: the "cut / input / output" right of the stock date that hold pieces, not dates
+        var stock = col.GetValueOrDefault("Stock");
+        if (stock == 0) return;
+        foreach (var (field, head) in new[] { ("CutQty", "cut"), ("InputQty", "input"), ("OutputQty", "output") })
+            Add(field, heads.Where(x => x.C > stock && x.H == head).Select(x => x.C).FirstOrDefault(c =>
+            {
+                var numbers = Enumerable.Range(hr + 1, g.LastRow - hr).Select(r => g[r, c]).Where(v => v is double or DateTime).ToList();
+                return numbers.Count > 0 && numbers.Count(v => v is double n && n < 40000) * 2 > numbers.Count;
+            }));
+        Add("Status", First("status", stock));
+    }
+
     private static string? Text(object? o) => o switch
     {
         null => null,
@@ -210,6 +247,17 @@ public class PlanSyncEngine
         Set(Dec(V("Smv")), x => x.Smv, (x, t) => x.Smv = t); Set(Day(V("Etd")), x => x.Etd, (x, t) => x.Etd = t);
         Set(Cut(V("Exw"), 30), x => x.Exw, (x, t) => x.Exw = t); Set(Cut(V("Confirmed"), 30), x => x.Confirmed, (x, t) => x.Confirmed = t);
         Set(V("Qty") is double q ? (int)Math.Round(q) : 0, x => x.Qty, (x, t) => x.Qty = t);
+        // the sheet's own dates, exactly as it shows them
+        Set(Day(V("ActEtd")), x => x.ActEtd, (x, t) => x.ActEtd = t);
+        Set(Day(V("Marker")), x => x.SheetMarker, (x, t) => x.SheetMarker = t); Set(Day(V("CutDate")), x => x.SheetCut, (x, t) => x.SheetCut = t);
+        Set(Day(V("InputDate")), x => x.SheetInput, (x, t) => x.SheetInput = t); Set(Day(V("OutputDate")), x => x.SheetOutput, (x, t) => x.SheetOutput = t);
+        Set(Day(V("Stock")), x => x.SheetStock, (x, t) => x.SheetStock = t);
+        Set(V("Days") is double dd ? Math.Round((decimal)dd, 4) : (decimal?)null, x => x.SheetDays, (x, t) => x.SheetDays = t);
+        // pieces done: only when the cell has a figure
+        if (V("CutQty") is double cq) Set((int)Math.Round(cq), x => x.CutQty, (x, t) => x.CutQty = t);
+        if (V("InputQty") is double iq) Set((int)Math.Round(iq), x => x.InputQty, (x, t) => x.InputQty = t);
+        if (V("OutputQty") is double oq) Set((int)Math.Round(oq), x => x.OutputQty, (x, t) => x.OutputQty = t);
+        if (Cut(V("Status"), 60) is { } status) Set<string?>(status, x => x.SheetStatus, (x, t) => x.SheetStatus = t);
         Set(DecN(V("PlannedEff")), x => x.PlannedEff, (x, t) => x.PlannedEff = t); Set(DecN(V("Eff")), x => x.Eff, (x, t) => x.Eff = t);
         Set(Cut(V("Fab"), 1000), x => x.Fab, (x, t) => x.Fab = t); Set(Cut(V("SewingTrims"), 1000), x => x.SewingTrims, (x, t) => x.SewingTrims = t);
         Set(Cut(V("Zip"), 1000), x => x.Zip, (x, t) => x.Zip = t); Set(Cut(V("Thread"), 1000), x => x.Thread, (x, t) => x.Thread = t);

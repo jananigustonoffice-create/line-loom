@@ -25,7 +25,7 @@
     <div class="po-dates">
         <div><small>Input</small><b>@D(Model.Dates?.Input)</b></div>
         <div><small>Output</small><b>@D(Model.Dates?.Output)</b></div>
-        <div><small>ETD</small><b>@D(r.Etd)</b></div>
+        <div><small>@LineLoom.Domain.PlanColumns.EtdName(Model.Line.Region)</small><b>@D(LineLoom.Domain.PlanColumns.ShownEtd(Model.Line, r, Model.Dates))</b></div>
     </div>
     <div class="po-fab @(fabOk ? "ok" : "")" title="@fab">@(fabOk ? "✓ Fabric OK" : "⚠ Fabric " + (fab == "" ? "pending" : fab))</div>
 </div>

@@ -75,6 +75,7 @@ public class PlanRow : Entity
     public DateOnly? SheetInput { get; set; }
     public DateOnly? SheetOutput { get; set; }
     public DateOnly? SheetStock { get; set; }
+    public decimal? SheetDays { get; set; }
     [NotMapped] public bool HasSheetDates => SheetMarker != null || SheetCut != null || SheetInput != null || SheetOutput != null || SheetStock != null;
 
     /// <summary>Working minutes of one operator per day on this order; the line's figure when empty (the sheet's day formula can use its own).</summary>
@@ -182,6 +183,20 @@ public class PlanRow : Entity
         || new[] { Fab, SewingTrims, Zip, Thread, PackingTrims }.Any(m => !string.IsNullOrWhiteSpace(m) && !m.Trim().StartsWith("ok", StringComparison.OrdinalIgnoreCase));
 }
 
+/// <summary>The size split of one MIE PO, from the buyer's "per SKU" file (Order_no, Size, Qty). Shown in the cutting preparation plan.</summary>
+public class PoSize : Entity
+{
+    [MaxLength(40)] public string MiePo { get; set; } = "";
+    /// <summary>JSON of size → pieces.</summary>
+    public string Sizes { get; set; } = "{}";
+
+    public Dictionary<string, int> Values()
+    {
+        try { return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int>>(Sizes) ?? new(); }
+        catch (System.Text.Json.JsonException) { return new(); }
+    }
+}
+
 /// <summary>Pieces added to an order's cut, sent, received or fed totals by one save: the daily achievement.</summary>
 public class CutHistory : Entity
 {
@@ -198,6 +213,8 @@ public class PlanHoliday : Entity
 {
     /// <summary>Factory closed (moves the plan by a day) or only marked on the calendar.</summary>
     public bool Closed { get; set; } = true;
+    /// <summary>SL: what the planners' Excel dates already allow for on this day; empty = an ordinary day (only Sunday closed).</summary>
+    public bool? SheetClosed { get; set; }
     public OrderBookRegion Region { get; set; }
     public DateOnly Date { get; set; }
     [MaxLength(100)] public string Name { get; set; } = "";
@@ -263,7 +280,7 @@ public static class PlanColumns
     /// <summary>The MM (International) screen and download use the planners' MM workbook headings, as each factory's sheet spells them.</summary>
     public static string Label(string heading, bool mm, string? factory)
     {
-        if (!mm) return heading;
+        if (!mm) return heading == "ETD" ? "REQ ETD" : heading;
         var guston = factory != null && factory.StartsWith("Guston", StringComparison.OrdinalIgnoreCase);
         return heading switch
         {
@@ -296,14 +313,19 @@ public static class PlanColumns
     public static DateOnly? Cargo(PlanLine line, PlanRow r, PlanDates? d) =>
         r.ActEtd ?? (d == null || d.Stock == default ? null : d.Stock.AddDays(line.ExFactoryAfter - line.StockAfter));
 
-    public const int EtdAfterStock = 14;
+    public const int EtdAfterStock = 7;
 
     /// <summary>
-    /// What the ETD column shows: Stock + 14 days, or the stored date while there is no Stock date. The stored date
-    /// (the buyer's) is not changed and is still what Late is checked against. MM's column is REQ ETD and keeps the stored date.
+    /// SL "ACT ETD": always the Stock (in stock) date + 7; the sheet's own date is not shown. "REQ ETD" is the buyer's date and
+    /// is shown as typed. MM: the cargo date.
     /// </summary>
-    public static DateOnly? Etd(PlanLine line, PlanRow r, PlanDates? d) =>
-        line.Region == OrderBookRegion.International || d == null || d.Stock == default ? r.Etd : d.Stock.AddDays(EtdAfterStock);
+    public static DateOnly? ActEtd(PlanLine line, PlanRow r, PlanDates? d) =>
+        line.Region != OrderBookRegion.SL ? Cargo(line, r, d) : d == null || d.Stock == default ? null : d.Stock.AddDays(EtdAfterStock);
+
+    /// <summary>The ETD shown outside the plan's own REQ ETD column: SL shows ACT ETD, MM its requested date. Late is still judged on the requested date.</summary>
+    public static DateOnly? ShownEtd(PlanLine line, PlanRow r, PlanDates? d) => line.Region == OrderBookRegion.SL ? ActEtd(line, r, d) : r.Etd;
+    public static string EtdName(OrderBookRegion region) => region == OrderBookRegion.SL ? "ACT ETD" : "ETD";
+    public static string LateName(OrderBookRegion region) => region == OrderBookRegion.SL ? "REQ ETD" : "ETD";
 
     public static (bool Before, string Anchor) Parse(string? place)
     {
@@ -353,6 +375,14 @@ public static class LinePlanner
         var marked = sheet ? new List<PlanHoliday>() : calendar.Where(h => h.Date >= start && h.Closed != (h.Date.DayOfWeek == DayOfWeek.Sunday)).OrderBy(h => h.Date).ToList();
         var next = 0;
         var saved = 0; // extra days worked that no order has used yet
+        // SL dates copied from Excel move by the days changed in the calendar since: closed = a day later, opened = a day earlier
+        var changes = calendar.Where(h => h.Closed != (h.SheetClosed ?? h.Date.DayOfWeek == DayOfWeek.Sunday)).OrderBy(h => h.Date).ToList();
+        DateOnly Moved(DateOnly date)
+        {
+            foreach (var h in changes)
+                if (h.Closed ? date >= h.Date : date > h.Date) date = date.AddDays(h.Closed ? 1 : -1);
+            return date;
+        }
         foreach (var r in chain)
         {
             if (r.StartAt is { } from) at = from;
@@ -363,6 +393,24 @@ public static class LinePlanner
             // as the sheet: the whole quantity (Tot mn = Qnty × SMV), not only the pieces still to sew
             var days = (capacity > 0 ? r.Qty * r.Smv / capacity : 0) + r.ExtraDays;
             var end = at.AddDays((double)(days * line.Spread));
+            // SL mirrors the planners' Excel: its own dates are shown, and an order added in the app follows them
+            if (line.Region == OrderBookRegion.SL && r.SheetOutput is { } sheetOutput)
+            {
+                // a finished order keeps the dates it was made on
+                DateOnly Now(DateOnly date) => r.Completed ? date : Moved(date);
+                var output0 = Now(sheetOutput);
+                if (asked.Contains(r.Id))
+                {
+                    var from0 = r.SheetInput ?? sheetOutput;
+                    var cut0 = r.SheetCut ?? from0.AddDays(-line.CutBefore);
+                    var stock0 = Now(r.SheetStock ?? sheetOutput.AddDays(line.StockAfter));
+                    var shut = r.Completed ? new List<DateOnly>() : changes.Where(h => h.Closed && h.Date >= from0 && h.Date <= output0).Select(h => h.Date).ToList();
+                    result[r.Id] = new PlanDates(r.SheetDays ?? days, Now(r.SheetMarker ?? cut0.AddDays(-line.MarkerBefore)), Now(cut0), Now(from0), output0, stock0,
+                        !r.Completed && r.Etd is { } due0 && stock0 > due0, shut);
+                }
+                at = output0.ToDateTime(TimeOnly.MinValue);
+                continue;
+            }
             var closed = new List<DateOnly>();
             while (next < marked.Count && marked[next].Date <= DateOnly.FromDateTime(end))
             {

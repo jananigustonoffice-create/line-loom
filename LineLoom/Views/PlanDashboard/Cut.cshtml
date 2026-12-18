@@ -190,7 +190,7 @@
                     <div class="po-grid">
                         @foreach (var o in day.OrderBy(o => o.Line.Factory).ThenBy(o => LineNo(o.Line.Name)).ThenBy(o => o.Line.Name))
                         {
-                            <partial name="_CutPo" model="new CutPo(o.Row, o.Dates, LineName(o.Line), CutUrl(o.Line))" />
+                            <partial name="_CutPo" model="new CutPo(o.Row, o.Dates, o.Line, LineName(o.Line), CutUrl(o.Line))" />
                         }
                     </div>
                 </details>

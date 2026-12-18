@@ -149,6 +149,7 @@
 </script>
 <div class="ct-tabs" role="tablist">
     <button type="button" class="on" data-pane="orders" onclick="ctShow('orders')">📋 Orders <small>@open.Count</small></button>
+    @if (Model.Region == OrderBookRegion.SL) { <button type="button" data-pane="prep" onclick="ctShow('prep')">🗂 Cutting preparation plan</button> }
     <button type="button" data-pane="days" onclick="ctShow('days')">🧭 Lines and days</button>
     <button type="button" data-pane="materials" onclick="ctShow('materials')">🧵 Materials</button>
     <button type="button" data-pane="who" onclick="ctShow('who')">👥 Who does what</button>
@@ -272,6 +273,13 @@ else
 }
 
 </section>
+
+@if (Model.Region == OrderBookRegion.SL)
+{
+    <section class="ct-pane" data-pane="prep" hidden>
+        <partial name="_CutPrep" model="Model" />
+    </section>
+}
 
 <section class="ct-pane" data-pane="days" hidden>
 <div class="ct-line2">
@@ -507,7 +515,7 @@ else
     // the print list opens on its own page, so the menu and the other tabs are not printed
     document.getElementById('ctPrint').addEventListener('click', () => {
         const w = window.open('', '_blank'); if (!w) return;
-        w.document.write('<html><head><title>Cutting list</title><style>body{font:12px Arial}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:3px 6px;text-align:left}th{background:#e2e8f0}</style></head><body><h3>' + document.title.split(' - ')[0] + ' ' + new Date().toDateString() + '</h3>' + document.getElementById('ctPrintArea').innerHTML + '</body></html>');
+        w.document.write('<html><head><title>Cutting list</title><style>body{font:12px Arial}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:3px 6px;text-align:left}th{background:#e2e8f0}</style><\/head><body><h3>' + document.title.split(' - ')[0] + ' ' + new Date().toDateString() + '</h3>' + document.getElementById('ctPrintArea').innerHTML + '<\/body><\/html>');
         w.document.close(); w.print();
     });
 })();

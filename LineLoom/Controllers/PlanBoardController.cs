@@ -169,7 +169,7 @@ public class PlanBoardController : AppController
 
         // the colour key, and what is not drawn
         var key = row + 1;
-        foreach (var (colour, label) in new[] { ("#FCA5A5", "Late to ETD (+ days)"), ("#99F6E4", "On time (two shades, order by order)"), ("#E2E8F0", "Sunday"), ("#FECACA", "Factory closed") }
+        foreach (var (colour, label) in new[] { ("#FCA5A5", "Late to " + PlanColumns.LateName(vm.Region) + " (+ days)"), ("#99F6E4", "On time (two shades, order by order)"), ("#E2E8F0", "Sunday"), ("#FECACA", "Factory closed") }
                      .Concat(PlanTags.All.Select(t => (t.Colour, t.Label))))
         {
             ws.Cell(key, 1).Style.Fill.BackgroundColor = Hex(colour);
@@ -185,7 +185,7 @@ public class PlanBoardController : AppController
 
         // sheet 2: every open order of the factory, also those outside the dates drawn
         var list = wb.AddWorksheet("Orders");
-        var heads = new[] { "Line", "Model", "MIE PO", "D365 PO", "Description", "Color", "Qnty", "To sew", "Input", "Sewing starts", "Output", "Stock", "ETD", "Days late", "Material" };
+        var heads = new[] { "Line", "Model", "MIE PO", "D365 PO", "Description", "Color", "Qnty", "To sew", "Input", "Sewing starts", "Output", "Stock", PlanColumns.EtdName(vm.Region), "Days late (to " + PlanColumns.LateName(vm.Region) + ")", "Material" };
         for (var i = 0; i < heads.Length; i++) list.Cell(1, i + 1).Value = heads[i];
         var n = 2;
         foreach (var line in vm.Lines)
@@ -197,7 +197,7 @@ public class PlanBoardController : AppController
                 {
                     line.Line.Name, r.Model, r.MiePo ?? "", r.D365Po ?? "", r.Description ?? "", r.Color ?? "", r.Qty, r.ToSew,
                     b.Dates.Input.ToDateTime(TimeOnly.MinValue), b.Start.ToDateTime(TimeOnly.MinValue), b.Dates.Output.ToDateTime(TimeOnly.MinValue), b.Dates.Stock.ToDateTime(TimeOnly.MinValue),
-                    r.Etd is { } e ? e.ToDateTime(TimeOnly.MinValue) : Blank.Value, late > 0 ? late : Blank.Value,
+                    PlanColumns.ShownEtd(line.Line, r, b.Dates) is { } e ? e.ToDateTime(TimeOnly.MinValue) : Blank.Value, late > 0 ? late : Blank.Value,
                     b.Dates.Input <= today.AddDays(14) && r.MaterialPending ? "Not ready" : "",
                 };
                 for (var i = 0; i < values.Length; i++) list.Cell(n, i + 1).Value = values[i];

@@ -1,0 +1,230 @@
+@model LineLoom.Controllers.LinePlanVm
+@using LineLoom.Domain
+@using System.Globalization
+@{
+    // Open orders of the selected factory, by the month of the line plan's Cut date, then by Model + Fabric Qul, in two groups: the colours not ending in 00 together, then the colours ending in 00 together
+    var factory = Model.Line!.Factory;
+    // "All lines" or one line of the factory (?prep=line id): groups and totals are of what is shown
+    int LineNo(string name) => int.TryParse(System.Text.RegularExpressions.Regex.Match(name, @"\d+").Value, out var no) ? no : int.MaxValue;
+    var factoryLines = Model.Lines.Where(l => l.Factory == factory).OrderBy(l => LineNo(l.Name)).ThenBy(l => l.Name).ToList();
+    var prepAsked = Context.Request.Query.ContainsKey("prep");
+    Guid.TryParse(Context.Request.Query["prep"].ToString(), out var prepId);
+    var prepLine = factoryLines.FirstOrDefault(l => l.Id == prepId);
+    var monthAsked = Context.Request.Query["month"].ToString();
+    var today = DateOnly.FromDateTime(DateTime.Today);
+    var inv = CultureInfo.InvariantCulture;
+    string N(int n) => n.ToString("N0", inv);
+    string Norm(string? s) => (s ?? "").Trim().ToUpperInvariant();
+    bool Ends00(string? s) => Norm(s).EndsWith("00");
+    string Show(string? s) => string.IsNullOrWhiteSpace(s) ? "–" : s.Trim();
+    var months = CutFlow.Items(prepLine == null ? factoryLines : new List<PlanLine> { prepLine }, Model.Holidays, today)
+        .Where(i => i.Dates.Cut != default)
+        .GroupBy(i => new DateOnly(i.Dates.Cut.Year, i.Dates.Cut.Month, 1))
+        .OrderBy(m => m.Key)
+        .Select(m => (Month: m.Key, Orders: m.Count(), Qty: m.Sum(i => i.Row.Qty),
+            Groups: m.GroupBy(i => (Norm(i.Row.Model), Norm(i.Row.FabricQul)))
+                .OrderBy(f => f.Min(i => i.Dates.Cut))
+                .SelectMany(f => f.GroupBy(i => Ends00(i.Row.Color)).OrderBy(g => g.Key)
+                    .Select(g => g.OrderBy(i => Norm(i.Row.Color)).ThenBy(i => i.Dates.Cut).ToList()))
+                .ToList()))
+        .ToList();
+    var thisMonth = new DateOnly(today.Year, today.Month, 1);
+    var first = months.Where(m => m.Month.ToString("yyyy-MM", inv) == monthAsked).Select(m => (DateOnly?)m.Month).FirstOrDefault()
+        ?? (months.Any(m => m.Month == thisMonth) ? thisMonth : months.Select(m => m.Month).FirstOrDefault());
+    string Key(DateOnly d) => d.ToString("yyyy-MM", inv);
+    bool Ok(string? m) => m?.Trim().StartsWith("ok", StringComparison.OrdinalIgnoreCase) == true;
+    string Short(string t) => t.Length > 32 ? t[..32] + "…" : t;
+    // the Fab box of the line plan row and its ETA box
+    string FabricOf(PlanRow r) => string.Join(" · ", new[] { r.Fab, r.FabEta }.Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!.Trim()));
+    Dictionary<string, int>? SizesOf(PlanRow r) => r.MiePo != null && Model.PoSizes.TryGetValue(r.MiePo.Trim(), out var s) ? s : null;
+    // XXS, XS, S, M, L, XL, XXL, XXXL, 4XL…, then any other sizes by their number or name
+    (int, int, string) SizeOrder(string size)
+    {
+        var at = Array.IndexOf(new[] { "XXXS", "XXS", "XS", "S", "M", "L", "XL", "XXL", "XXXL" }, size);
+        if (at >= 0) return (0, at, size);
+        var x = System.Text.RegularExpressions.Regex.Match(size, @"^(\d+)XL$");
+        if (x.Success) return (0, 5 + int.Parse(x.Groups[1].Value), size);
+        var digits = System.Text.RegularExpressions.Regex.Match(size, @"\d+").Value;
+        return (1, int.TryParse(digits, out var n) ? n : int.MaxValue, size);
+    }
+}
+<style>
+    .cp-table th, .cp-table th.g-date, .cp-table th.g-qty { background: #115e59; color: #fff; font-size: .74rem; letter-spacing: .02em; padding: .75rem .6rem; }
+    .cp-table td { padding: .6rem; }
+    .cp-table tr[data-po]:nth-child(odd) td { background: rgba(15,118,110,.035); }
+    .cp-table tbody tr[data-po]:hover td { background: rgba(20,184,166,.13); }
+    .cp-table tr.cp-group td { background: #e6f4f1; font-weight: 800; border-top: 12px solid var(--surface); border-bottom: 1px solid #99d5cb; }
+    .cp-table tr.cp-group td:first-child { box-shadow: inset 5px 0 0 #0f766e; font-size: 1rem; color: #115e59; }
+    [data-bs-theme="dark"] .cp-table tr.cp-group td { background: rgba(20,184,166,.16); } [data-bs-theme="dark"] .cp-table tr.cp-group td:first-child { color: #5eead4; }
+    .cp-colour { display: inline-block; border: 1px solid #99d5cb; border-radius: 99px; background: var(--surface); padding: .05rem .6rem; font-size: .76rem; font-weight: 700; }
+    .cp-bar { display: block; height: 5px; width: 90px; margin: .25rem 0 0 auto; border-radius: 99px; background: rgba(100,116,139,.22); overflow: hidden; }
+    .cp-bar i { display: block; height: 100%; border-radius: 99px; background: #0f766e; }
+    .cp-sum { display: flex; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); margin-bottom: .7rem; box-shadow: 0 4px 14px rgba(15,23,42,.06); }
+    .cp-sum div { flex: 1; min-width: 150px; display: flex; gap: .7rem; align-items: center; padding: .7rem 1.1rem; border-right: 1px solid var(--line); }
+    .cp-sum div:last-child { border-right: 0; }
+    .cp-sum i { font-style: normal; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: #e6f4f1; font-size: 1.15rem; }
+    .cp-sum small { display: block; font-size: .7rem; font-weight: 700; opacity: .6; } .cp-sum b { font-size: 1.35rem; line-height: 1.2; color: #0f766e; }
+    [data-bs-theme="dark"] .cp-sum i { background: rgba(20,184,166,.18); } [data-bs-theme="dark"] .cp-sum b { color: #5eead4; }
+    .cp-table .r { text-align: right; }
+    .cp-table tbody[hidden] { display: none; }
+    .cp-dlg { border: 0; border-radius: 16px; padding: 0; width: min(1200px, 95vw); background: var(--surface); color: inherit; box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+    .cp-dlg::backdrop { background: rgba(15,23,42,.45); }
+    .cp-dlg header { display: flex; gap: .6rem; align-items: center; padding: .8rem 1rem; color: #fff; background: #0f766e; }
+    .cp-dlg header b { flex: 1; } .cp-dlg header button { border: 0; border-radius: 8px; background: rgba(255,255,255,.2); color: #fff; padding: .2rem .6rem; }
+    .cp-dlg .body { padding: .8rem 1rem 1rem; }
+    .cp-sizes td, .cp-sizes th { text-align: right; } .cp-sizes .l { text-align: left; }
+    .cp-sizes tr.sum td { font-weight: 800; background: rgba(15,118,110,.12); border-top: 2px solid #0f766e; }
+    .cp-sizes td.diff { color: #dc2626; font-weight: 800; }
+    .cp-count { display: inline-block; min-width: 52px; }
+    .cp-table .cp-detail { margin-left: .8rem; border: 0; border-radius: 99px; padding: .34rem 1.1rem; font-size: .8rem; font-weight: 800; color: #fff; background: linear-gradient(135deg, #f97316, #ea580c); box-shadow: 0 4px 12px rgba(234,88,12,.4); transition: transform .12s, box-shadow .12s; }
+    .cp-table .cp-detail:hover, .cp-table .cp-detail:focus-visible { background: linear-gradient(135deg, #ea580c, #c2410c); color: #fff; transform: translateY(-2px) scale(1.04); box-shadow: 0 8px 18px rgba(234,88,12,.5); }
+    .cp-mat { display: flex; flex-direction: column; gap: .15rem; align-items: flex-start; font-size: .7rem; }
+    .cp-mat span { border-radius: 6px; padding: .05rem .4rem; background: #fef3c7; color: #92400e; }
+    .cp-mat span.ok { background: #dcfce7; color: #166534; } .cp-mat span.none { background: rgba(100,116,139,.12); color: inherit; opacity: .65; }
+</style>
+<div class="ct-tools" id="cpLines">
+    <a class="ct-chip text-decoration-none @(prepLine == null ? "on" : "")" href="/CutTracker/@OrderBookRules.Slug(Model.Region)?line=@Model.Line.Id&prep=all">All lines</a>
+    @foreach (var l in factoryLines)
+    {
+        <a class="ct-chip text-decoration-none @(prepLine?.Id == l.Id ? "on" : "")" href="/CutTracker/@OrderBookRules.Slug(Model.Region)?line=@Model.Line.Id&prep=@l.Id">@l.Name</a>
+    }
+</div>
+<script>
+    // a line button keeps the chosen month; after it, this tab is opened again
+    document.querySelectorAll('#cpLines a').forEach(a => a.addEventListener('click', () => {
+        const month = document.getElementById('cpMonth');
+        if (month) a.href = a.href.split('&month=')[0] + '&month=' + month.value;
+    }));
+    @if (prepAsked) { <text>window.ctShow('prep');</text> }
+</script>
+@if (months.Count == 0)
+{
+    <div class="alert alert-info">No open orders with a Cut date in @(prepLine?.Name ?? factory).</div>
+}
+else
+{
+    <div class="ct-tools">
+        <label class="small fw-bold" for="cpMonth">Cut month</label>
+        <select id="cpMonth" class="form-select form-select-sm" style="width:auto">
+            @foreach (var m in months)
+            {
+                <option value="@Key(m.Month)" selected="@(m.Month == first)">@m.Month.ToString("MMMM yyyy", inv) (@m.Orders POs, @N(m.Qty) pcs)</option>
+            }
+        </select>
+        <input type="search" id="cpFind" class="form-control form-control-sm" placeholder="Search model, fabric, colour, PO…" aria-label="Search the cutting preparation plan" />
+        <label class="small"><input type="checkbox" id="cpMany" /> Only groups with 2 or more POs</label>
+        <span class="flex-grow-1"></span>
+        @if (Model.CanEdit)
+        {
+            <details>
+                <summary class="small text-muted">Upload size file</summary>
+                <form method="post" action="/CutPlan/UploadSizes?lineId=@Model.Line.Id" enctype="multipart/form-data" class="d-flex gap-2 align-items-center mt-2">
+                    @Html.AntiForgeryToken()
+                    <input type="file" name="file" accept=".xlsx" class="form-control form-control-sm" aria-label="Size file" title="Excel with Order_no, Size and Qty columns" required />
+                    <button class="btn btn-sm btn-outline-primary">Upload</button>
+                </form>
+            </details>
+        }
+    </div>
+    <div class="cp-sum" id="cpSum">
+        <div><i>📦</i><span><small>Purchase orders</small><b data-k="pos">0</b></span></div>
+        <div><i>👕</i><span><small>Pieces</small><b data-k="qty">0</b></span></div>
+        <div><i>✂️</i><span><small>Still to cut</small><b data-k="left">0</b></span></div>
+        <div><i>📈</i><span><small>Cut so far</small><b data-k="pct">0%</b></span></div>
+    </div>
+    <div class="ct-wrap">
+        <table class="ct-table cp-table">
+            <thead><tr>
+                <th>Model</th><th>Fabric Qul</th><th>Color</th><th>MIE PO</th><th>D365 PO</th><th>Line</th><th class="g-date">Cut</th><th class="g-date">ACT ETD</th>
+                <th class="g-qty r">Qnty</th><th class="g-qty r">Cut total</th><th class="g-qty r">Balance to cut</th>
+            </tr></thead>
+            @foreach (var m in months)
+            {
+                foreach (var g in m.Groups)
+                {
+                    var head = g[0].Row;
+                    var colours = g.Select(i => Show(i.Row.Color)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    <tbody data-month="@Key(m.Month)" data-pos="@g.Count" hidden="@(m.Month != first)">
+                        <tr class="cp-group">
+                            <td>@Show(head.Model)</td><td>@Show(head.FabricQul)</td><td title="@string.Join(", ", colours)"><span class="cp-colour">@(colours.Count == 1 ? colours[0] : colours.Count + " colours")</span></td>
+                            <td colspan="5"><span class="cp-count">@g.Count PO@(g.Count == 1 ? "" : "s")</span>
+                                <button type="button" class="btn btn-sm btn-outline-secondary cp-detail">👆 Detail view</button>
+                                <template>
+                                    @{
+                                        var sized = g.Select(i => (Item: i, Sizes: SizesOf(i.Row))).ToList();
+                                        var cols = sized.Where(x => x.Sizes != null).SelectMany(x => x.Sizes!.Keys).Distinct().OrderBy(SizeOrder).ToList();
+                                        var missing = sized.Count(x => x.Sizes == null);
+                                    }
+                                    <header><b>Model @Show(head.Model) · Fabric Qul @Show(head.FabricQul) · Color @string.Join(", ", colours) · @m.Month.ToString("MMMM yyyy", inv)</b><button type="button" data-close aria-label="Close">✕</button></header>
+                                    <div class="body">
+                                        @if (missing > 0) { <div class="alert alert-warning py-2 small">@missing of @g.Count PO(s) have no sizes. Upload the size file that contains them.</div> }
+                                        <div class="ct-wrap"><table class="ct-table cp-sizes">
+                                            <thead><tr><th class="l">Color</th><th class="l">MIE PO</th><th class="l">Line</th><th class="l">Cut</th><th class="l">ACT ETD</th><th class="l">Material status</th>@foreach (var c in cols) { <th>@c</th> }<th>Size total</th><th>Qnty</th></tr></thead>
+                                            <tbody>
+                                                @foreach (var x in sized)
+                                                {
+                                                    var total = x.Sizes?.Values.Sum();
+                                                    <tr>
+                                                        <td class="l"><b>@Show(x.Item.Row.Color)</b></td><td class="l"><b>@Show(x.Item.Row.MiePo)</b></td><td class="l">@x.Item.Line.Name</td><td class="l">@x.Item.Dates.Cut.ToString("dd MMM", inv)</td>
+                                                        <td class="l">@(PlanColumns.ActEtd(x.Item.Line, x.Item.Row, x.Item.Dates) is { } etd ? etd.ToString("dd MMM", inv) : "–")</td>
+                                                        @{ var fabric = FabricOf(x.Item.Row); }
+                                                        <td class="l"><div class="cp-mat">
+                                                            <span class="@(Ok(x.Item.Row.Fab) ? "ok" : fabric.Length == 0 ? "none" : "")" title="@fabric">Fabric: @(fabric.Length == 0 ? "–" : Short(fabric))</span>
+                                                        </div></td>
+                                                        @foreach (var c in cols) { <td>@(x.Sizes != null && x.Sizes.TryGetValue(c, out var q) ? N(q) : "")</td> }
+                                                        <td class="@(total != null && total != x.Item.Row.Qty ? "diff" : "")" title="@(total != null && total != x.Item.Row.Qty ? "The sizes do not add up to the line plan Qnty" : null)">@(total is { } t ? N(t) : "no sizes")</td><td>@N(x.Item.Row.Qty)</td>
+                                                    </tr>
+                                                }
+                                                <tr class="sum">
+                                                    <td class="l" colspan="5">Combined total</td><td class="l">@g.Count(i => Ok(i.Row.Fab)) of @g.Count fabric ready</td>
+                                                    @foreach (var c in cols) { <td>@N(sized.Sum(x => x.Sizes != null && x.Sizes.TryGetValue(c, out var q) ? q : 0))</td> }
+                                                    <td>@N(sized.Sum(x => x.Sizes?.Values.Sum() ?? 0))</td><td>@N(g.Sum(i => i.Row.Qty))</td>
+                                                </tr>
+                                            </tbody>
+                                        </table></div>
+                                    </div>
+                                </template>
+                            </td>
+                            <td class="r">@N(g.Sum(i => i.Row.Qty))</td><td class="r">@N(g.Sum(i => i.Row.Qty - i.CutLeft))<span class="cp-bar"><i style="width:@(Math.Clamp(g.Sum(i => i.Row.Qty - i.CutLeft) * 100 / Math.Max(1, g.Sum(i => i.Row.Qty)), 0, 100))%"></i></span></td><td class="r">@N(g.Sum(i => i.CutLeft))</td>
+                        </tr>
+                        @foreach (var i in g)
+                        {
+                            <tr data-po="1" data-qty="@i.Row.Qty" data-left="@i.CutLeft">
+                                <td></td><td></td><td>@Show(i.Row.Color)</td>
+                                <td><b>@Show(i.Row.MiePo)</b></td><td>@Show(i.Row.D365Po)</td><td>@i.Line.Name</td><td>@i.Dates.Cut.ToString("dd MMM", inv)</td><td>@(PlanColumns.ActEtd(i.Line, i.Row, i.Dates) is { } etd ? etd.ToString("dd MMM", inv) : "–")</td>
+                                <td class="r">@N(i.Row.Qty)</td><td class="r">@N(i.Row.Qty - i.CutLeft)</td><td class="r">@N(i.CutLeft)</td>
+                            </tr>
+                        }
+                    </tbody>
+                }
+            }
+        </table>
+    </div>
+    <dialog class="cp-dlg" id="cpDialog"></dialog>
+    <script>
+        (() => {
+            const dialog = document.getElementById('cpDialog');
+            document.querySelector('.cp-table').addEventListener('click', ev => {
+                const b = ev.target.closest('.cp-detail'); if (!b) return;
+                dialog.replaceChildren(b.nextElementSibling.content.cloneNode(true));
+                dialog.showModal();
+            });
+            dialog.addEventListener('click', ev => { if (ev.target === dialog || ev.target.closest('[data-close]')) dialog.close(); });
+            const month = document.getElementById('cpMonth'), find = document.getElementById('cpFind'), many = document.getElementById('cpMany');
+            const groups = document.querySelectorAll('.cp-table tbody[data-month]');
+            const filter = () => {
+                const q = find.value.trim().toLowerCase();
+                let pos = 0, qty = 0, left = 0;
+                groups.forEach(g => {
+                    g.hidden = g.dataset.month !== month.value || (many.checked && Number(g.dataset.pos) < 2) || (!!q && ![...g.rows].map(r => r.textContent).join(' ').toLowerCase().includes(q));
+                    if (!g.hidden) g.querySelectorAll('tr[data-po]').forEach(r => { pos++; qty += Number(r.dataset.qty); left += Number(r.dataset.left); });
+                });
+                const sum = { pos: pos, qty: qty, left: left };
+                Object.keys(sum).forEach(k => document.querySelector('#cpSum [data-k="' + k + '"]').textContent = sum[k].toLocaleString('en-US'));
+                document.querySelector('#cpSum [data-k="pct"]').textContent = (qty ? Math.max(0, Math.min(100, Math.round((qty - left) * 100 / qty))) : 0) + '%';
+            };
+            month.addEventListener('change', filter); find.addEventListener('input', filter); many.addEventListener('change', filter);
+            filter();
+        })();
+    </script>
+}

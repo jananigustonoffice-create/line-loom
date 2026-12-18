@@ -101,7 +101,7 @@
         <div class="pd-kpis">
             <div class="pd-kpi" style="--c:#4f46e5"><span>Open orders</span><b>@N(orders.Count)</b><small>@sewing.Count sewing lines</small></div>
             <div class="pd-kpi" style="--c:#0f766e"><span>Pieces to sew</span><b>@N(orders.Sum(o => o.Row.ToSew))</b><small>@N(starting.Sum(o => o.Row.ToSew)) start in 7 days</small></div>
-            <div class="pd-kpi" style="--c:@(onTime >= 90 ? "#16a34a" : onTime >= 75 ? "#d97706" : "#dc2626")"><span>On time to ETD</span><b>@onTime%</b><small>@(onTime >= 90 ? "✓ Good" : onTime >= 75 ? "⚠ Watch" : "✕ Needs action")</small></div>
+            <div class="pd-kpi" style="--c:@(onTime >= 90 ? "#16a34a" : onTime >= 75 ? "#d97706" : "#dc2626")"><span>On time to @PlanColumns.LateName(Model.Region)</span><b>@onTime%</b><small>@(onTime >= 90 ? "✓ Good" : onTime >= 75 ? "⚠ Watch" : "✕ Needs action")</small></div>
             <div class="pd-kpi" style="--c:#dc2626"><span>Late orders</span><b>@N(late.Count)</b><small>@N(late.Sum(o => o.Row.ToSew)) pcs</small></div>
             <div class="pd-kpi" style="--c:#d97706"><span>Material to chase</span><b>@N(material.Count)</b><small>orders starting within 14 days</small></div>
         </div>
@@ -174,11 +174,11 @@
             <div class="pd-card">
                 <h6>Late orders <small>worst first@(late.Count > 25 ? " · showing 25 of " + late.Count : "")</small></h6>
                 <div class="pd-scroll"><table class="table table-sm table-hover mb-0">
-                    <thead><tr><th>Line</th><th>Model</th><th>MIE PO</th><th class="text-end">To sew</th><th>ETD</th><th>Stock</th><th>Late</th></tr></thead>
+                    <thead><tr><th>Line</th><th>Model</th><th>MIE PO</th><th class="text-end">To sew</th><th>@PlanColumns.EtdName(Model.Region)</th><th>Stock</th><th>Late to @PlanColumns.LateName(Model.Region)</th></tr></thead>
                     <tbody>
                     @foreach (var o in late.Take(25))
                     {
-                        <tr><td><a href="@PlanUrl(o.Line)">@(Model.Factory == null ? o.Line.Factory + " " : "")@o.Line.Name</a></td><td><b>@o.Row.Model</b></td><td>@o.Row.MiePo</td><td class="text-end">@N(o.Row.ToSew)</td><td>@DY(o.Row.Etd!.Value)</td><td>@DY(o.Dates.Stock)</td><td><span class="pd-chip">@o.DaysLate d</span></td></tr>
+                        <tr><td><a href="@PlanUrl(o.Line)">@(Model.Factory == null ? o.Line.Factory + " " : "")@o.Line.Name</a></td><td><b>@o.Row.Model</b></td><td>@o.Row.MiePo</td><td class="text-end">@N(o.Row.ToSew)</td><td>@(PlanColumns.ShownEtd(o.Line, o.Row, o.Dates) is { } shown ? DY(shown) : "–")</td><td>@DY(o.Dates.Stock)</td><td><span class="pd-chip">@o.DaysLate d</span></td></tr>
                     }
                     @if (late.Count == 0) { <tr><td colspan="7" class="text-muted">No late orders.</td></tr> }
                     </tbody>

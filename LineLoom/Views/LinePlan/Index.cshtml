@@ -61,6 +61,7 @@
     .lp-table { white-space: nowrap; font-size: .82rem; border-collapse: separate; border-spacing: 0; }
     .lp-table th, .lp-table td { padding: .42rem .6rem; }
     .lp-table thead th { position: sticky; top: 0; z-index: 3; background: #1e293b !important; color: #fff !important; font-size: .72rem; font-weight: 700; text-transform: none; letter-spacing: 0; border: 0; }
+    .lp-table thead th[data-group]::before { content: attr(data-group); display: block; font-size: .64rem; font-weight: 800; color: #fde68a; }
     .lp-table thead th.g-date { background: #0f766e !important; } .lp-table thead th.g-mat { background: #92400e !important; } .lp-table thead th.g-prog { background: #3730a3 !important; }
     .lp-table.lp-key th, .lp-table.lp-key td { padding-left: .3rem; padding-right: .3rem; }
     .lp-table.lp-key { font-size: .78rem; }
@@ -215,6 +216,7 @@
     @if (line != null) { <a class="btn btn-sm btn-primary" href="/PlanDashboard/@slug?factory=@Uri.EscapeDataString(line.Factory)">📊 @line.Factory dashboard</a> }
     @if (line != null) { <a class="btn btn-sm btn-outline-success" href="/LinePlan/Export?region=@slug&factory=@Uri.EscapeDataString(line.Factory)">Excel – @line.Factory</a> }
     @if (Model.Lines.Count > 0) { <a class="btn btn-sm btn-outline-success" href="/LinePlan/Export?region=@slug">Excel – all</a> }
+    @if (Model.Lines.Count > 0 && string.Equals(slug, "SL", StringComparison.OrdinalIgnoreCase)) { <a class="btn btn-sm btn-success" href="/LinePlan/Export?region=@slug&oneSheet=true">Excel – all lines, one sheet</a> }
 </div>
 
 @if (line != null)
@@ -241,7 +243,7 @@
     {
     <div class="lp-act">
         <button type="button" class="lp-tile" data-flag="late" style="--c:@(lateRows.Count > 0 ? "#dc2626" : "#16a34a")">
-            <i>@lateRows.Count</i><span><b>@(lateRows.Count > 0 ? "Late to ETD" : "All on time")</b><small>@(lateRows.Count > 0 ? "Worst " + worst + " days late. Move to another line or add capacity." : "No order misses its ETD on this line.")</small></span>
+            <i>@lateRows.Count</i><span><b>@(lateRows.Count > 0 ? "Late to " + PlanColumns.LateName(line.Region) : "All on time")</b><small>@(lateRows.Count > 0 ? "Worst " + worst + " days late. Move to another line or add capacity." : "No order misses its ETD on this line.")</small></span>
         </button>
         <button type="button" class="lp-tile" data-flag="mat" style="--c:@(matRows.Count > 0 ? "#d97706" : "#16a34a")">
             <i>@matRows.Count</i><span><b>Material not ready</b><small>Input within 14 days, fabric or trims not OK. @(matRows.Count > 0 ? "Chase now or re-sequence." : "")</small></span>
@@ -268,6 +270,7 @@
         @foreach (var c in cats)
         {
             var qty = c.Sum(r => r.Qty);
+            
             var done = qty > 0 ? Math.Clamp((qty - c.Sum(r => r.ToSew)) * 100 / qty, 0, 100) : 0;
             <button type="button" class="lp-cat" data-cat="@c.Key" aria-pressed="false" title="@c.Key: @Styles(c) style(s), @c.Count() order(s), @done% sewn. Click to show only these orders.">
                 <b>@c.Key</b>
@@ -577,9 +580,9 @@
 @if (line != null)
 {
     <div class="lp-bar">
-        <a class="btn btn-sm @(Model.History || Model.CutPlan ? "btn-outline-secondary" : "btn-secondary")" href="@(home)?line=@line.Id">Running plan</a>
+        <a class="btn btn-sm @(Model.History || Model.CutPlan ? "btn-outline-secondary" : "btn-secondary")" href="@(home)?line=@line.Id">Running plan (@line.Rows.Count(r => !r.Completed))</a>
+        <a class="btn btn-sm @(Model.History ? "btn-secondary" : "btn-outline-secondary")" href="@(home)?line=@line.Id&tab=history">Completed orders (@line.Rows.Count(r => r.Completed))</a>
         <a class="btn btn-sm btn-outline-secondary" href="/CutTracker/@slug?line=@line.Id">✂️ Open @book Cut</a>
-        <a class="btn btn-sm @(Model.History ? "btn-secondary" : "btn-outline-secondary")" href="@(home)?line=@line.Id&tab=history">History (@line.Rows.Count(r => r.Completed))</a>
         @if (!Model.CutPlan)
         {
         <input type="search" id="lpFind" class="form-control form-control-sm" placeholder="Search PO, model, colour…" aria-label="Search this line" />
@@ -596,7 +599,7 @@
     {
     <div class="lp-legend" aria-label="Colour key">
         <b>👆 Click a colour to show only those rows:</b>
-        @foreach (var t in PlanTags.All)
+        @foreach (var t in PlanTags.All.Where(t => t.Key != PlanTags.Complete))
         {
             <button type="button" data-tag="@t.Key" style="--c:@Shade(t.Key)" aria-pressed="false" title="Show only: @t.Label">@t.Label</button>
         }
@@ -609,7 +612,7 @@
             <table class="table lp-table lp-key mb-0">
                 <thead><tr>
                     <th class="lp-nocol">Colour</th><th class="x">Line</th><th class="x">CT</th><th class="x">Cust</th><th class="x">Prio</th><th class="x">Specification</th><th>MIE PO</th><th class="x">D365 PO</th><th>Model</th><th>Description</th><th class="x">Fabric Qul</th><th>Color</th><th class="x">Sw mn</th>
-                    <th class="x">RE-W</th><th>ETD</th><th class="x">week</th><th class="x">Date</th><th class="x">Confirmed</th><th class="x">EXW</th><th class="x">ACT ETD</th><th class="lp-num">Qnty</th><th class="x">Tot mn</th><th class="x">Planned Effi %</th><th class="x">Eff%</th>
+                    <th class="x" data-group="@(line.Region == OrderBookRegion.SL ? "REQ" : null)">RE-W</th><th data-group="@(line.Region == OrderBookRegion.SL ? "REQ" : null)">ETD</th><th class="x" data-group="@(line.Region == OrderBookRegion.SL ? "EX FAC" : null)">week</th><th class="x" data-group="@(line.Region == OrderBookRegion.SL ? "EX FAC" : null)">Date</th><th class="x">Confirmed</th><th class="x" data-group="@(line.Region == OrderBookRegion.SL ? "ACT" : null)">EXW</th><th class="x">ACT ETD</th><th class="lp-num">Qnty</th><th class="x">Tot mn</th><th class="x">Planned Effi %</th><th class="x">Eff%</th>
                     <th class="g-date x">Marker ready date</th><th class="g-date">Cut</th><th class="g-date">Input</th><th class="g-date">Output</th><th class="g-date">Days</th><th class="g-date">Stock</th>
                     <th class="g-mat">Fab</th><th class="g-mat x">Fab ETA</th><th class="g-mat" title="Sewing Trims">Sewing<br />Trims</th><th class="g-mat x">Sewing ETA</th><th class="g-mat">Zip</th><th class="g-mat x">Zip ETA</th><th class="g-mat">Thread</th><th class="g-mat x">Thread ETA</th><th class="g-mat" title="Packing Trims">Packing<br />Trims</th><th class="g-mat x">Packing ETA</th><th class="g-mat x">Holidays</th><th class="x">Note</th><th class="x">BL Comments</th>
                     <th class="g-prog">cut</th><th class="g-prog">input</th><th class="g-prog">output</th><th class="g-prog lp-num">balance</th><th class="g-prog lp-num x">to be produced</th><th class="x">Backlog</th><th class="x">Status</th><th class="x">Stores Fab</th><th class="x">Acc</th><th class="x">AX</th><th class="x">Button</th><th class="x">Fixed ETD</th>@if (Model.Region == OrderBookRegion.International) { <th class="x">PP</th><th class="x">Size Set</th><th class="x">PP Meeting</th> }@foreach (var col in Model.Columns) { <th class="x" data-custom="@col.Id" data-place="@col.Place">@col.Name</th> }<th>Alert</th>
@@ -633,7 +636,7 @@
                         <td class="x">@line.Name</td><td class="x">@r.Ct</td><td class="x">@r.Cust</td><td class="x">@r.Prio</td><td class="x">@r.Specification</td><td>@r.MiePo</td><td class="x">@r.D365Po</td>
                         <td class="lp-model">@if (Model.CanEdit) { <a href="@(home)?line=@line.Id&edit=@r.Id" title="Change, move or delete">✎</a> }@r.Model<input type="hidden" name="rows[@i].Id" value="@r.Id" /></td>
                         <td>@r.Description</td><td class="x">@r.FabricQul</td><td>@r.Color</td><td class="x">@N(r.Smv)</td>
-                        <td class="x">@(r.Etd is { } etd ? LinePlanner.Week(etd).ToString() : "")</td><td title="@(line.Region == OrderBookRegion.International || r.Etd == null ? null : "Buyer's ETD " + D(r.Etd))">@D(PlanColumns.Etd(line, r, d))</td><td class="x">@(due is { } w ? LinePlanner.Week(w).ToString() : "")</td><td class="x">@D(due)</td><td class="x">@r.Confirmed</td><td class="x">@(r.Exw ?? (d == null ? "" : "w" + LinePlanner.Week(d.Output.AddDays(line.ExFactoryAfter))))</td><td class="x">@D(r.ActEtd ?? d?.Output.AddDays(line.ExFactoryAfter))</td>
+                        <td class="x">@(r.Etd is { } etd ? LinePlanner.Week(etd).ToString() : "")</td><td>@D(r.Etd)</td><td class="x">@(due is { } w ? LinePlanner.Week(w).ToString() : "")</td><td class="x">@D(due)</td><td class="x">@r.Confirmed</td><td class="x">@(r.Exw ?? (d == null ? "" : "w" + LinePlanner.Week(d.Output.AddDays(line.ExFactoryAfter))))</td><td class="x">@D(PlanColumns.ActEtd(line, r, d))</td>
                         <td class="lp-num"><b>@r.Qty.ToString("N0")</b></td><td class="x lp-num">@PlanFormula.Text(calc["Tot mn"] is decimal tot ? Math.Round(tot) : calc["Tot mn"])</td><td class="x">@(r.PlannedEff is { } pe ? N(pe * 100) + "%" : "")</td><td class="x">@N((r.Eff ?? line.Efficiency) * 100)%</td>
                         <td class="x">@D(d?.MarkerReady)</td><td>@D(d?.Cut)</td><td>@D(d?.Input)</td><td><b>@D(d?.Output)</b></td><td class="lp-num">@(d == null ? "" : d.Days.ToString("0.0"))</td><td class="lp-stock">@D(d?.Stock)</td>
                         @foreach (var (field, value, etaField, eta) in new[] { ("Fab", r.Fab, "FabEta", r.FabEta), ("SewingTrims", r.SewingTrims, "SewingEta", r.SewingEta), ("Zip", r.Zip, "ZipEta", r.ZipEta), ("Thread", r.Thread, "ThreadEta", r.ThreadEta), ("PackingTrims", r.PackingTrims, "PackingEta", r.PackingEta) })
@@ -693,7 +696,7 @@
                             else if (d?.Late == true) { <span class="lp-chip late">Late @(d.Stock.DayNumber - r.Etd!.Value.DayNumber)d</span> }
                             else if (matRows.Contains(r)) { <span class="lp-chip mat">Material</span> }
                             else if (r.OutputQty > 0) { <span class="lp-chip sew">Sewing</span> }
-                            else if (d != null && r.Etd is { } due2) { <span class="lp-chip ok" title="Days to spare before the buyer's ETD">On time +@(due2.DayNumber - d.Stock.DayNumber)d</span> }
+                            else if (d != null && r.Etd is { } due2) { <span class="lp-chip ok" title="Days to spare before REQ ETD">On time +@(due2.DayNumber - d.Stock.DayNumber)d</span> }
                             else { <span class="lp-chip plan">No ETD</span> }
                         </td>
                     </tr>
@@ -880,13 +883,13 @@
             // plan timeline
             const plan = section('📅', 'Plan timeline', '#0f766e');
             const time = el('div', 'lp-time');
-            [['Marker ready date', 'Marker', '#64748b'], ['Cut', 'Cut', '#0ea5e9'], ['Input', 'Input', '#6366f1'], ['Output', 'Sewing ends', '#7c3aed'], ['Stock', 'In stock', '#0f766e'], ['ETD', 'ETD', state.startsWith('Late') ? '#dc2626' : '#16a34a']].forEach(([name, label, colour]) => {
+            [['Marker ready date', 'Marker', '#64748b'], ['Cut', 'Cut', '#0ea5e9'], ['Input', 'Input', '#6366f1'], ['Output', 'Sewing ends', '#7c3aed'], ['Stock', 'In stock', '#0f766e'], ['@PlanColumns.EtdName(line.Region)', '@PlanColumns.EtdName(line.Region)', state.startsWith('Late') ? '#dc2626' : '#16a34a']].forEach(([name, label, colour]) => {
                 used.add(name);
                 const step = el('div', 'lp-step'); step.style.setProperty('--c', colour);
                 step.append(el('b', '', val(name)), el('small', '', label)); time.append(step);
             });
             const facts = el('div', 'lp-facts');
-            ['Days', 'RE-W', 'week', 'Date', 'Confirmed', 'EXW', 'ACT ETD', 'Holidays'].forEach(name => {
+            ['Days', 'RE-W', 'week', 'Date', 'Confirmed', 'EXW', @if (line.Region != OrderBookRegion.SL) { <text>'ACT ETD', </text> }'Holidays'].forEach(name => {
                 used.add(name);
                 if (!text(at(name))) return;
                 const f = el('span'); f.append(el('em', '', name), text(at(name))); facts.append(f);

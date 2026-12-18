@@ -64,14 +64,14 @@ public static class PlanFormula
         values["balance"] = (decimal)(r.OutputQty - r.Qty);
         values["to be produced"] = r.ToSew * r.Smv;
         values["Days"] = dates?.Days;
-        values["ETD"] = PlanColumns.Etd(line, r, dates);
+        values["ETD"] = r.Etd;
         values["Date"] = r.Etd?.AddDays(-line.DueBefore);
         values["Marker ready date"] = dates?.MarkerReady;
         values["Cut"] = dates?.Cut;
         values["Input"] = dates?.Input;
         values["Output"] = dates?.Output;
         values["Stock"] = dates?.Stock;
-        values["ACT ETD"] = r.ActEtd ?? dates?.Output.AddDays(line.ExFactoryAfter);
+        values["ACT ETD"] = PlanColumns.ActEtd(line, r, dates);
         var formulas = changed.Where(c => !string.IsNullOrWhiteSpace(c.Formula)).ToList();
         foreach (var name in Changeable)
             if (formulas.FirstOrDefault(c => ChangeableName(c.Name) == name) is { } f) values[name] = Value(f.Formula!, values);

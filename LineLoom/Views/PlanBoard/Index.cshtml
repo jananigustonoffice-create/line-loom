@@ -90,7 +90,7 @@ else
 {
     <div class="pb-cards">
         <button type="button" class="pb-card" data-flag="late" style="--c:@(lateList.Count > 0 ? "#dc2626" : "#16a34a")">
-            <i>@lateList.Count</i><span><b>@(lateList.Count > 0 ? "Late to ETD" : "All on time")</b><small>@(lateList.Count > 0 ? "Worst " + DaysLate(lateList[0].Bar) + " days. Click to highlight." : "No order misses its ETD.")</small></span>
+            <i>@lateList.Count</i><span><b>@(lateList.Count > 0 ? "Late to " + PlanColumns.LateName(Model.Region) : "All on time")</b><small>@(lateList.Count > 0 ? "Worst " + DaysLate(lateList[0].Bar) + " days. Click to highlight." : "No order misses its ETD.")</small></span>
         </button>
         <button type="button" class="pb-card" data-flag="mat" style="--c:#d97706">
             <i>@orders.Count(o => Material(o.Bar))</i><span><b>Material not ready</b><small>Input within 14 days. Click to highlight.</small></span>
@@ -109,7 +109,7 @@ else
             <div>
                 @foreach (var o in lateList)
                 {
-                    <a href="/LinePlan/@(slug)?line=@o.Line.Id&edit=@o.Bar.Row.Id" title="ETD @D(o.Bar.Row.Etd), stock @D(o.Bar.Dates.Stock)">@o.Line.Name · @o.Bar.Row.Model · @o.Bar.Row.MiePo · +@(DaysLate(o.Bar))d</a>
+                    <a href="/LinePlan/@(slug)?line=@o.Line.Id&edit=@o.Bar.Row.Id" title="@PlanColumns.LateName(Model.Region) @D(o.Bar.Row.Etd), stock @D(o.Bar.Dates.Stock)">@o.Line.Name · @o.Bar.Row.Model · @o.Bar.Row.MiePo · +@(DaysLate(o.Bar))d</a>
                 }
             </div>
         </details>
@@ -156,7 +156,7 @@ else
                                 title="@b.Row.Model · @b.Row.MiePo · @b.Row.Qty.ToString("N0") pcs · @D(b.Start) to @D(b.Dates.Output)@(b.Dates.Late ? " · LATE" : "")"
                                 data-title="Model @b.Row.Model" data-line="@row.Line.Name" data-po="@(b.Row.MiePo ?? "-")" data-desc="@(b.Row.Description ?? "-")" data-colour="@(b.Row.Color ?? "-")"
                                 data-qty="@b.Row.Qty.ToString("N0") (@b.Row.OutputQty.ToString("N0") sewn)" data-input="@D(b.Dates.Input)" data-start="@D(b.Start)" data-output="@D(b.Dates.Output)" data-stock="@D(b.Dates.Stock)"
-                                data-etd="@D(b.Row.Etd)@(b.Dates.Late ? " — late" : "")" data-open="/LinePlan/@(slug)?line=@row.Line.Id&edit=@b.Row.Id">
+                                data-etd="@D(PlanColumns.ShownEtd(row.Line, b.Row, b.Dates))@(b.Dates.Late ? " — late to " + PlanColumns.LateName(Model.Region) + " " + D(b.Row.Etd) : "")" data-open="/LinePlan/@(slug)?line=@row.Line.Id&edit=@b.Row.Id">
                             @if (b.Dates.Late) { <span class="pb-flag">+@(DaysLate(b))d</span> }@if (Material(b)) { <span class="pb-flag mat" title="Material not ready">!</span> }@b.Row.Model<small>@b.Row.MiePo</small>
                         </button>
                     }
@@ -167,7 +167,7 @@ else
     <div class="pb-key">
         @foreach (var t in PlanTags.All) { <span><i style="--c:@t.Colour"></i>@t.Label</span> }
         <span><i style="--c:#99f6e4"></i>No colour</span>
-        <span><i style="--c:#fff;border:3px solid #b91c1c"></i>Late to ETD</span>
+        <span><i style="--c:#fff;border:3px solid #b91c1c"></i>Late to @PlanColumns.LateName(Model.Region)</span>
         <span><i style="--c:rgba(239,68,68,.4)"></i>Factory closed</span>
         <span><i style="--c:rgba(100,116,139,.3)"></i>Sunday</span>
         <span><span class="pb-flag">+3d</span>Days late</span>
@@ -178,7 +178,7 @@ else
     <dialog class="pb-pop" id="pbPop">
         <h5 class="mb-0" data-f="title"></h5>
         <dl>
-            @foreach (var (key, label) in new[] { ("line", "Line"), ("po", "MIE PO"), ("desc", "Description"), ("colour", "Color"), ("qty", "Qnty"), ("input", "Input"), ("start", "Sewing starts"), ("output", "Output"), ("stock", "Stock"), ("etd", "ETD") })
+            @foreach (var (key, label) in new[] { ("line", "Line"), ("po", "MIE PO"), ("desc", "Description"), ("colour", "Color"), ("qty", "Qnty"), ("input", "Input"), ("start", "Sewing starts"), ("output", "Output"), ("stock", "Stock"), ("etd", PlanColumns.EtdName(Model.Region)) })
             {
                 <dt>@label</dt><dd data-f="@key"></dd>
             }

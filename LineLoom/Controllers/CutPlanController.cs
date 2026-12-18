@@ -134,6 +134,63 @@ public class CutPlanController : AppController
         return Back(f.Line);
     }
 
+    /// <summary>The buyer's size file (Order_no, Size, Qty: one row per PO and size). A PO in the file replaces its earlier sizes; other POs are kept.</summary>
+    [HttpPost("UploadSizes")]
+    [RequirePermission(Permissions.OrdersEdit)]
+    public async Task<IActionResult> UploadSizes(Guid lineId, IFormFile? file)
+    {
+        if (await FactoryAsync(lineId) is not { } f) return NotFound();
+        IActionResult Stop(string message) { this.Fail(message); return Back(f.Line); }
+        if (file == null || file.Length == 0 || !file.FileName.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)) return Stop("Choose the size file as an .xlsx file.");
+        if (file.Length > 20_000_000) return Stop("The file is larger than 20 MB.");
+
+        var temp = Path.GetTempFileName();
+        List<XlsxGrid> sheets;
+        try
+        {
+            await using (var stream = System.IO.File.Create(temp)) await file.CopyToAsync(stream);
+            sheets = XlsxGrid.Read(temp);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or DocumentFormat.OpenXml.Packaging.OpenXmlPackageException)
+        {
+            return Stop("The file could not be read as an Excel workbook. Nothing was saved.");
+        }
+        finally { System.IO.File.Delete(temp); }
+
+        static string Key(object? v) => new string((v?.ToString() ?? "").Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+        static string? Text(object? v) => v switch { double n => n.ToString("0.##", CultureInfo.InvariantCulture), _ => v?.ToString()?.Trim() is { Length: > 0 } t ? t : null };
+        var read = new Dictionary<string, Dictionary<string, int>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sheet in sheets)
+        {
+            int Col(params string[] names) => Enumerable.Range(1, sheet.LastColumn).FirstOrDefault(c => names.Contains(Key(sheet[1, c])));
+            int po = Col("orderno", "miepo", "po"), size = Col("size", "storlek"), qty = Col("qty", "kvantitet");
+            if (po == 0 || size == 0 || qty == 0) continue;
+            for (var row = 2; row <= sheet.LastRow; row++)
+            {
+                double? q = sheet[row, qty] switch { double n => n, string t when double.TryParse(t, NumberStyles.Any, CultureInfo.InvariantCulture, out var n) => n, _ => null };
+                if (Text(sheet[row, po]) is not { Length: <= 40 } number || Text(sheet[row, size]) is not { } s || q == null) continue;
+                if (!read.TryGetValue(number, out var sizes)) read[number] = sizes = new(StringComparer.OrdinalIgnoreCase);
+                s = s.ToUpperInvariant();
+                sizes[s] = sizes.GetValueOrDefault(s) + (int)Math.Round(q.Value);
+            }
+            break;
+        }
+        if (read.Count == 0) return Stop("No sizes were found. The first row needs the headings Order_no, Size and Qty. Nothing was saved.");
+
+        var existing = (await _db.PoSizes.ToListAsync()).ToDictionary(x => x.MiePo, StringComparer.OrdinalIgnoreCase);
+        foreach (var (number, sizes) in read)
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(sizes);
+            if (existing.TryGetValue(number, out var had)) { if (had.Sizes != json) had.Sizes = json; }
+            else _db.PoSizes.Add(new PoSize { MiePo = number, Sizes = json });
+        }
+        _audit.Record("LinePlan", lineId.ToString(), $"Size file uploaded: {read.Count} PO(s)", "Update");
+        await _db.SaveChangesAsync();
+        var here = f.Factory.SelectMany(l => l.Rows).Where(r => !r.Completed && !string.IsNullOrWhiteSpace(r.MiePo)).Select(r => r.MiePo!.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        this.Success($"Sizes saved for {read.Count:N0} PO(s). {here.Count(read.ContainsKey):N0} of the {here.Count:N0} open {f.Line.Factory} PO(s) are in this file.");
+        return Back(f.Line);
+    }
+
     [HttpPost("Upload")]
     [RequirePermission(Permissions.OrdersEdit)]
     public async Task<IActionResult> Upload(Guid lineId, IFormFile? file)
