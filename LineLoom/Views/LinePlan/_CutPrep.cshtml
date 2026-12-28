@@ -37,16 +37,6 @@
     // the Fab box of the line plan row and its ETA box
     string FabricOf(PlanRow r) => string.Join(" · ", new[] { r.Fab, r.FabEta }.Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!.Trim()));
     Dictionary<string, int>? SizesOf(PlanRow r) => r.MiePo != null && Model.PoSizes.TryGetValue(r.MiePo.Trim(), out var s) ? s : null;
-    // XXS, XS, S, M, L, XL, XXL, XXXL, 4XL…, then any other sizes by their number or name
-    (int, int, string) SizeOrder(string size)
-    {
-        var at = Array.IndexOf(new[] { "XXXS", "XXS", "XS", "S", "M", "L", "XL", "XXL", "XXXL" }, size);
-        if (at >= 0) return (0, at, size);
-        var x = System.Text.RegularExpressions.Regex.Match(size, @"^(\d+)XL$");
-        if (x.Success) return (0, 5 + int.Parse(x.Groups[1].Value), size);
-        var digits = System.Text.RegularExpressions.Regex.Match(size, @"\d+").Value;
-        return (1, int.TryParse(digits, out var n) ? n : int.MaxValue, size);
-    }
 }
 <style>
     .cp-table th, .cp-table th.g-date, .cp-table th.g-qty { background: #115e59; color: #fff; font-size: .74rem; letter-spacing: .02em; padding: .75rem .6rem; }
@@ -70,7 +60,7 @@
     .cp-dlg { border: 0; border-radius: 16px; padding: 0; width: min(1200px, 95vw); background: var(--surface); color: inherit; box-shadow: 0 20px 60px rgba(0,0,0,.35); }
     .cp-dlg::backdrop { background: rgba(15,23,42,.45); }
     .cp-dlg header { display: flex; gap: .6rem; align-items: center; padding: .8rem 1rem; color: #fff; background: #0f766e; }
-    .cp-dlg header b { flex: 1; } .cp-dlg header button { border: 0; border-radius: 8px; background: rgba(255,255,255,.2); color: #fff; padding: .2rem .6rem; }
+    .cp-dlg header b { flex: 1; } .cp-dlg header a { border-radius: 8px; background: #fff; color: #115e59; font-weight: 800; font-size: .8rem; text-decoration: none; padding: .3rem .8rem; white-space: nowrap; } .cp-dlg header button { border: 0; border-radius: 8px; background: rgba(255,255,255,.2); color: #fff; padding: .2rem .6rem; }
     .cp-dlg .body { padding: .8rem 1rem 1rem; }
     .cp-sizes td, .cp-sizes th { text-align: right; } .cp-sizes .l { text-align: left; }
     .cp-sizes tr.sum td { font-weight: 800; background: rgba(15,118,110,.12); border-top: 2px solid #0f766e; }
@@ -152,10 +142,10 @@ else
                                 <template>
                                     @{
                                         var sized = g.Select(i => (Item: i, Sizes: SizesOf(i.Row))).ToList();
-                                        var cols = sized.Where(x => x.Sizes != null).SelectMany(x => x.Sizes!.Keys).Distinct().OrderBy(SizeOrder).ToList();
+                                        var cols = sized.Where(x => x.Sizes != null).SelectMany(x => x.Sizes!.Keys).Distinct().OrderBy(CutFlow.SizeOrder).ToList();
                                         var missing = sized.Count(x => x.Sizes == null);
                                     }
-                                    <header><b>Model @Show(head.Model) · Fabric Qul @Show(head.FabricQul) · Color @string.Join(", ", colours) · @m.Month.ToString("MMMM yyyy", inv)</b><button type="button" data-close aria-label="Close">✕</button></header>
+                                    <header><b>Model @Show(head.Model) · Fabric Qul @Show(head.FabricQul) · Color @string.Join(", ", colours) · @m.Month.ToString("MMMM yyyy", inv)</b><a href="/CutPlan/DetailExcel?lineId=@Model.Line.Id@(string.Concat(g.Select(i => "&rows=" + i.Row.Id)))" download>⬇ Excel download</a><button type="button" data-close aria-label="Close">✕</button></header>
                                     <div class="body">
                                         @if (missing > 0) { <div class="alert alert-warning py-2 small">@missing of @g.Count PO(s) have no sizes. Upload the size file that contains them.</div> }
                                         <div class="ct-wrap"><table class="ct-table cp-sizes">

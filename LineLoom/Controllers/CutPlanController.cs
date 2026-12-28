@@ -303,6 +303,81 @@ public class CutPlanController : AppController
         _ => null,
     };
 
+    // ---------------------------------------------------------------- one group of the cutting preparation plan ("Detail view")
+    [HttpGet("DetailExcel")]
+    public async Task<IActionResult> DetailExcel(Guid lineId, Guid[] rows)
+    {
+        if (await FactoryAsync(lineId) is not { } f) return NotFound();
+        var calendar = await _db.PlanHolidays.AsNoTracking().Where(h => h.Region == f.Line.Region).ToListAsync();
+        var asked = rows.ToHashSet();
+        var items = CutFlow.Items(f.Factory, calendar, Today).Where(i => asked.Contains(i.Row.Id))
+            .OrderBy(i => (i.Row.Color ?? "").Trim().ToUpperInvariant()).ThenBy(i => i.Dates.Cut).ToList();
+        if (items.Count == 0) return NotFound();
+
+        var numbers = items.Where(i => !string.IsNullOrWhiteSpace(i.Row.MiePo)).Select(i => i.Row.MiePo!.Trim()).Distinct().ToList();
+        var sizes = new Dictionary<string, Dictionary<string, int>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in await _db.PoSizes.AsNoTracking().Where(s => numbers.Contains(s.MiePo)).ToListAsync()) sizes[s.MiePo] = s.Values();
+
+        using var book = DetailWorkbook(items, sizes);
+        using var stream = new MemoryStream();
+        book.SaveAs(stream);
+        var head = items[0];
+        var name = $"Cutting preparation {head.Row.Model} {head.Row.FabricQul} {head.Dates.Cut.ToString("MMM yyyy", CultureInfo.InvariantCulture)}";
+        name = string.Join(" ", string.Concat(name.Select(ch => "\\/:*?\"<>|".Contains(ch) ? ' ' : ch)).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return File(stream.ToArray(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", name + ".xlsx");
+    }
+
+    /// <summary>The Detail view table as a sheet: same headings and order, a column per size, then the combined total.</summary>
+    public static XLWorkbook DetailWorkbook(List<CutItem> items, IReadOnlyDictionary<string, Dictionary<string, int>> poSizes)
+    {
+        var sized = items.Select(i => (Item: i, Sizes: i.Row.MiePo != null && poSizes.TryGetValue(i.Row.MiePo.Trim(), out var s) ? s : null)).ToList();
+        var cols = sized.Where(x => x.Sizes != null).SelectMany(x => x.Sizes!.Keys).Distinct().OrderBy(CutFlow.SizeOrder).ToList();
+        var head = items[0];
+        var colours = items.Select(i => (i.Row.Color ?? "").Trim()).Where(v => v.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase);
+
+        var book = new XLWorkbook();
+        var ws = book.Worksheets.Add("Detail");
+        ws.Cell(1, 1).Value = $"Model {head.Row.Model} · Fabric Qul {head.Row.FabricQul} · Color {string.Join(", ", colours)} · {head.Dates.Cut.ToString("MMMM yyyy", CultureInfo.InvariantCulture)}";
+        ws.Cell(1, 1).Style.Font.Bold = true; ws.Cell(1, 1).Style.Font.FontSize = 13;
+
+        var heads = new List<string> { "Color", "MIE PO", "Line", "Cut", "ACT ETD", "Material status" };
+        heads.AddRange(cols);
+        heads.Add("Size total"); heads.Add("Qnty");
+        for (var c = 0; c < heads.Count; c++) ws.Cell(3, c + 1).SetValue(heads[c]);
+
+        var row = 4;
+        foreach (var (i, s) in sized)
+        {
+            var r = i.Row;
+            var fabric = string.Join(" · ", new[] { r.Fab, r.FabEta }.Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!.Trim()));
+            var values = new List<XLCellValue> { r.Color ?? "", r.MiePo ?? "", i.Line.Name, Day(i.Dates.Cut), PlanColumns.ActEtd(i.Line, r, i.Dates) is { } etd ? Day(etd) : Blank.Value, "Fabric: " + (fabric.Length == 0 ? "–" : fabric) };
+            foreach (var size in cols) values.Add(s != null && s.TryGetValue(size, out var q) ? q : Blank.Value);
+            values.Add(s != null ? s.Values.Sum() : "no sizes"); values.Add(r.Qty);
+            for (var c = 0; c < values.Count; c++) ws.Cell(row, c + 1).Value = values[c];
+            // sizes that do not add up to the Qnty are red, as on the screen
+            if (s != null && s.Values.Sum() != r.Qty) ws.Cell(row, heads.Count - 1).Style.Font.FontColor = XLColor.FromHtml("#dc2626");
+            row++;
+        }
+
+        ws.Cell(row, 1).Value = "Combined total";
+        ws.Cell(row, 6).Value = $"{items.Count(i => i.Row.Fab?.Trim().StartsWith("ok", StringComparison.OrdinalIgnoreCase) == true)} of {items.Count} fabric ready";
+        for (var c = 0; c < cols.Count; c++) ws.Cell(row, 7 + c).Value = sized.Sum(x => x.Sizes != null && x.Sizes.TryGetValue(cols[c], out var q) ? q : 0);
+        ws.Cell(row, heads.Count - 1).Value = sized.Sum(x => x.Sizes?.Values.Sum() ?? 0);
+        ws.Cell(row, heads.Count).Value = items.Sum(i => i.Row.Qty);
+        var total = ws.Range(row, 1, row, heads.Count);
+        total.Style.Font.Bold = true; total.Style.Fill.BackgroundColor = XLColor.FromHtml("#e6f4f1");
+
+        var header = ws.Range(3, 1, 3, heads.Count);
+        header.Style.Fill.BackgroundColor = XLColor.FromHtml("#115e59"); header.Style.Font.FontColor = XLColor.White; header.Style.Font.Bold = true;
+        var table = ws.Range(3, 1, row, heads.Count);
+        table.Style.Border.InsideBorder = XLBorderStyleValues.Thin; table.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+        ws.Columns(4, 5).Style.DateFormat.Format = "dd-MMM-yy";
+        ws.SheetView.FreezeRows(3);
+        ws.Columns().AdjustToContents(3, row, 8d, 45d);
+        ws.PageSetup.PageOrientation = XLPageOrientation.Landscape; ws.PageSetup.FitToPages(1, 0);
+        return book;
+    }
+
     // ---------------------------------------------------------------- the daily tracker and exception report
     [HttpGet("Excel")]
     public async Task<IActionResult> Excel(Guid lineId)

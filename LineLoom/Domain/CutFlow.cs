@@ -51,6 +51,17 @@ public static class CutFlow
     }
 
     /// <summary>Every order of the lines that is not finished, earliest feed date first. The feed date is the line plan's Input date unless one was fixed.</summary>
+    /// <summary>XXS, XS, S, M, L, XL, XXL, XXXL, 4XL…, then any other sizes by their number or name.</summary>
+    public static (int, int, string) SizeOrder(string size)
+    {
+        var at = Array.IndexOf(new[] { "XXXS", "XXS", "XS", "S", "M", "L", "XL", "XXL", "XXXL" }, size);
+        if (at >= 0) return (0, at, size);
+        var x = System.Text.RegularExpressions.Regex.Match(size, @"^(\d+)XL$");
+        if (x.Success) return (0, 5 + int.Parse(x.Groups[1].Value), size);
+        var digits = System.Text.RegularExpressions.Regex.Match(size, @"\d+").Value;
+        return (1, int.TryParse(digits, out var n) ? n : int.MaxValue, size);
+    }
+
     public static List<CutItem> Items(IEnumerable<PlanLine> lines, IReadOnlyCollection<PlanHoliday> calendar, DateOnly today)
     {
         var list = new List<CutItem>();
