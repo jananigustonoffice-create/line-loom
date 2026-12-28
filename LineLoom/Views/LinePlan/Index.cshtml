@@ -21,7 +21,7 @@
     int CodeWidth(string? v) => Math.Max(7, (int)Math.Ceiling((v?.Length ?? 0) * 1.12) + 3);
     var typedColumns = Model.Columns.Where(c => c.Formula == null).ToList();
     var open = Model.History ? new List<PlanRow>() : Model.Rows;
-    string Cat(PlanRow r) => string.IsNullOrWhiteSpace(r.Description) ? "NO DESCRIPTION" : r.Description.Trim().ToUpperInvariant();
+    string Cat(PlanRow r) => Model.MainCategories.GetValueOrDefault(r.Id) ?? LineLoom.Services.PlanMainCategory.None;
     int Styles(IEnumerable<PlanRow> rows) => rows.Select(r => r.Model.Trim()).Where(m => m.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Count();
     var lateRows = open.Where(r => Model.Dates.TryGetValue(r.Id, out var d) && d.Late).ToList();
     var worst = lateRows.Select(r => Model.Dates[r.Id].Stock.DayNumber - r.Etd!.Value.DayNumber).DefaultIfEmpty(0).Max();
@@ -266,7 +266,7 @@
         <div class="lp-kpi" style="--c:#4f46e5" title="@open.Count open orders on @line.Name"><small>Plan qty</small><b>@planQty.ToString("N0")</b></div>
         <div class="lp-kpi" style="--c:#b45309" title="@(planQty > 0 ? Math.Clamp((planQty - toSew) * 100 / planQty, 0, 100) : 0)% sewn"><small>To sew</small><b>@toSew.ToString("N0")</b></div>
         <div class="lp-kpi" style="--c:#0f766e" title=""="Different Model numbers"><small>Styles</small><b>@Styles(open)</b></div>
-        <div class="lp-kpi" style="--c:#be185d" title="Biggest: @cats[0].Key"><small>Categories</small><b>@cats.Count</b></div>
+        <div class="lp-kpi" style="--c:#be185d" title="Biggest: @cats[0].Key"><small>Main categories</small><b>@cats.Count</b></div>
         @foreach (var c in cats)
         {
             var qty = c.Sum(r => r.Qty);

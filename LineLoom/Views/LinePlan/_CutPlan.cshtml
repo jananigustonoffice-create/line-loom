@@ -12,6 +12,7 @@
     var transferLines = Model.Lines.Select(l => (l.Factory, l.Name)).ToList();
     var showTransfer = true; // the dispatch and receipt columns are always on the grid: any factory may need to send bundles
     var lines = Model.Lines.Where(l => l.Factory == factory).ToList();
+    var factoryLineIds = lines.Select(l => l.Id).ToHashSet();
     var items = CutFlow.Items(lines, Model.Holidays, today);
     var open = items.Where(i => i.FeedLeft > 0).ToList();
     var next = CutFlow.NextWorkDay(today, Model.Holidays);
@@ -40,7 +41,7 @@
     var previous = CutFlow.PreviousWorkDay(today, Model.Holidays);
     (int Cut, int Sent, int Received, int Fed) Done(DateOnly day)
     {
-        var h = Model.CutHistory.Where(x => x.Date == day).ToList();
+        var h = Model.CutHistory.Where(x => x.Date == day && factoryLineIds.Contains(x.LineId)).ToList();
         return (h.Sum(x => x.Cut), h.Sum(x => x.Sent), h.Sum(x => x.Received), h.Sum(x => x.Fed));
     }
     var was = Done(previous);
@@ -65,6 +66,62 @@
 
     var saved = items.Where(i => i.Row.UpdatedAt != null).OrderByDescending(i => i.Row.UpdatedAt).Select(i => i.Row).FirstOrDefault();
     var notReady = open.Count(i => i.CutLeft > 0 && i.CutBy <= next && (!i.FabricOk || !i.Row.MarkerReady));
+
+    // ---- dashboard: the scoreboard compares every factory of the region on the same two measures
+    int Pct(int done, int of) => of <= 0 ? 100 : Math.Clamp((int)Math.Floor(done * 100.0 / of), 0, 100);
+    int DelayOf(CutItem i) => Math.Max(Math.Max(i.CutDelayDays(today), i.SendDelayDays(today)), Math.Max(i.ReceiveDelayDays(today), i.FeedLate(today) ? today.DayNumber - i.Feed.DayNumber : 0));
+    // the stage an order is stuck at: the earliest deadline it has missed
+    string StageOf(CutItem i) => i.CutLate(today) ? "Cutting" : i.SendLate(today) ? "Dispatch" : i.ReceiveLate(today) ? "Receipt" : "Feeding";
+    var everyItem = CutFlow.Items(Model.Lines, Model.Holidays, today);
+    var board = everyItem.GroupBy(i => i.Line.Factory ?? "").Select(g =>
+    {
+        var go = g.Where(i => i.FeedLeft > 0).ToList();
+        var gt = g.Where(i => i.CutBy <= today).ToList();
+        var gtPcs = gt.Sum(i => i.Row.Qty);
+        var cutPct = Pct(gtPcs - gt.Sum(i => i.CutLeft), gtPcs);
+        var gOpen = go.Sum(i => i.FeedLeft);
+        var gl = go.Where(i => i.Late(today)).ToList();
+        var gLatePcs = gl.Sum(i => i.FeedLeft);
+        var onTime = Pct(gOpen - gLatePcs, gOpen);
+        return new
+        {
+            Factory = g.Key, FirstLine = g.First().Line.Id, Orders = go.Count, OpenPcs = gOpen, Late = gl.Count, LatePcs = gLatePcs, CutPct = cutPct, OnTime = onTime, Score = (cutPct + onTime) / 2,
+            Short = go.Where(i => i.Feed <= next).Sum(i => i.Transfer ? i.ReceiveLeft : i.CutLeft),
+            Blocked = go.Count(i => i.CutLeft > 0 && i.CutBy <= next && (!i.FabricOk || !i.Row.MarkerReady)),
+            Stages = new[] { "Cutting", "Dispatch", "Receipt", "Feeding" }.Select(s => gl.Where(i => StageOf(i) == s).Sum(i => i.FeedLeft)).ToArray(),
+        };
+    }).OrderByDescending(x => x.Score).ThenBy(x => x.LatePcs).ThenBy(x => x.Factory, StringComparer.OrdinalIgnoreCase).ToList();
+    var stageNames = new[] { "Cutting", "Dispatch", "Receipt", "Feeding" };
+    var stageColors = new[] { "#4f46e5", "#7c3aed", "#0f766e", "#f59e0b" };
+    var boardMax = Math.Max(1, board.Max(x => x.LatePcs));
+    string Band(int score) => score >= 90 ? "#16a34a" : score >= 70 ? "#f59e0b" : "#dc2626";
+
+    // this factory: what state the open orders are in, how long the late ones have been late, and the worst of them
+    var lateNow = late.OrderByDescending(i => DelayOf(i)).ThenBy(i => i.Feed).ToList();
+    var aging = new[] { ("1-2 days", 1, 2), ("3-5 days", 3, 5), ("6-10 days", 6, 10), ("11+ days", 11, int.MaxValue) }
+        .Select(a => (Name: a.Item1, Count: lateNow.Count(i => DelayOf(i) >= a.Item2 && DelayOf(i) <= a.Item3), Pcs: lateNow.Where(i => DelayOf(i) >= a.Item2 && DelayOf(i) <= a.Item3).Sum(i => i.FeedLeft))).ToList();
+    var agingMax = Math.Max(1, aging.Max(a => a.Count));
+    string ActionColor(string a) => a switch { "Ready to feed" => "#14b8a6", "Cut pending" => "#94a3b8", "Check releases" => "#f59e0b", "Confirm receipt" or "Dispatch bundles" => "#7c3aed", "Cut overdue" or "Check feed now" => "#dc2626", "Check quantities" => "#9f1239", _ => "#64748b" };
+    var mix = open.GroupBy(i => i.NextAction(today)).Select(g => (Name: g.Key, Count: g.Count())).OrderByDescending(m => m.Count).ToList();
+    var donut = new System.Text.StringBuilder();
+    var donutAt = 0.0;
+    foreach (var seg in mix)
+    {
+        var share = seg.Count * 100.0 / Math.Max(1, open.Count);
+        donut.Append(donut.Length > 0 ? ", " : "").Append(ActionColor(seg.Name)).Append(' ').Append(donutAt.ToString("0.##", inv)).Append("% ").Append((donutAt + share).ToString("0.##", inv)).Append('%');
+        donutAt += share;
+    }
+    var daily = Model.CutHistory.Where(x => factoryLineIds.Contains(x.LineId)).GroupBy(x => x.Date).OrderBy(g => g.Key)
+        .Select(g => (Day: g.Key, Cut: g.Sum(x => x.Cut), Fed: g.Sum(x => x.Fed))).ToList();
+    var dailyMax = Math.Max(1, daily.Count == 0 ? 1 : daily.Max(x => Math.Max(x.Cut, x.Fed)));
+    var lineBoard = lines.OrderBy(l => LineNo(l.Name)).ThenBy(l => l.Name).Select(l =>
+    {
+        var mine = items.Where(i => i.Line.Id == l.Id).ToList();
+        var due = mine.Where(i => i.CutBy <= today).ToList();
+        return (Line: l.Name, Orders: mine.Count(i => i.FeedLeft > 0), Pcs: mine.Sum(i => i.FeedLeft), Late: mine.Count(i => i.FeedLeft > 0 && i.Late(today)), LatePcs: mine.Where(i => i.FeedLeft > 0 && i.Late(today)).Sum(i => i.FeedLeft),
+            CutPct: Pct(due.Sum(i => i.Row.Qty) - due.Sum(i => i.CutLeft), due.Sum(i => i.Row.Qty)));
+    }).ToList();
+    var bufferShort = buffer.GroupBy(b => b.Name).ToDictionary(g => g.Key, g => g.Sum(b => b.Short));
 }
 <style>
     .ct-head { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; justify-content: space-between; margin-bottom: .7rem; }
@@ -120,6 +177,34 @@
     .ct-table tr.dirty td:first-child { box-shadow: inset 4px 0 0 #4f46e5; }
     .ct-tag { display: inline-block; border-radius: 999px; padding: .12rem .65rem; font-size: .72rem; font-weight: 800; background: #f1f5f9; color: #475569; }
     .ct-tag.bad { background: #fee2e2; color: #991b1b; } .ct-tag.warn { background: #fef3c7; color: #92400e; } .ct-tag.good { background: #dcfce7; color: #166534; }
+    .db-hero { position: relative; overflow: hidden; display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; align-items: center; justify-content: space-between; color: #fff; border-radius: 20px; padding: 1.1rem 1.5rem; margin-bottom: 1rem; background: linear-gradient(120deg, #0f766e 0%, #4f46e5 55%, #7c3aed 100%); box-shadow: 0 10px 28px -10px rgba(79,70,229,.55); }
+    .db-hero::before, .db-hero::after { content: ""; position: absolute; border-radius: 50%; background: rgba(255,255,255,.09); }
+    .db-hero::before { width: 220px; height: 220px; right: -50px; top: -110px; } .db-hero::after { width: 140px; height: 140px; right: 150px; bottom: -90px; }
+    .db-hero > * { position: relative; z-index: 1; } .db-hero h5 { margin: 0; font-weight: 800; font-size: 1.35rem; } .db-hero p { margin: .15rem 0 0; font-size: .82rem; opacity: .85; }
+    .db-hero .pills { display: flex; flex-wrap: wrap; gap: .5rem; } .db-hero .pill { background: rgba(255,255,255,.18); backdrop-filter: blur(4px); border: 1px solid rgba(255,255,255,.28); border-radius: 14px; padding: .35rem .9rem; text-align: center; min-width: 96px; }
+    .db-hero .pill b { display: block; font-size: 1.3rem; font-weight: 800; line-height: 1.15; } .db-hero .pill small { font-size: .68rem; font-weight: 700; opacity: .85; text-transform: uppercase; letter-spacing: .03em; }
+    .db-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: .8rem; margin-bottom: 1rem; }
+    .db-kpi { position: relative; overflow: hidden; border-radius: 18px; padding: .8rem 1rem .8rem 1rem; display: flex; flex-direction: column; color: #fff; background: linear-gradient(135deg, var(--c), var(--c2, var(--c))); box-shadow: 0 8px 20px -10px var(--c); transition: transform .15s, box-shadow .15s; }
+    .db-kpi:hover { transform: translateY(-3px); box-shadow: 0 14px 26px -10px var(--c); }
+    .db-kpi::after { content: attr(data-icon); position: absolute; right: .6rem; top: .3rem; font-size: 2.3rem; opacity: .22; }
+    .db-kpi small { font-size: .68rem; font-weight: 800; opacity: .9; text-transform: uppercase; letter-spacing: .04em; } .db-kpi b { font-size: 1.85rem; font-weight: 800; line-height: 1.2; } .db-kpi span { font-size: .72rem; opacity: .88; }
+    .ct-pane[data-pane=dash] .ct-box, .ct-pane[data-pane=dash] .ct-chart { border: 0; border-radius: 18px; box-shadow: 0 2px 4px rgba(15,23,42,.05), 0 10px 24px -14px rgba(15,23,42,.35); background: var(--surface); }
+    .ct-pane[data-pane=dash] .ct-chart { padding: .9rem 1.1rem; } .ct-pane[data-pane=dash] .ct-chart > b { font-size: .9rem; font-weight: 800; margin-bottom: .7rem; padding-bottom: .5rem; border-bottom: 2px solid rgba(100,116,139,.12); }
+    .ct-pane[data-pane=dash] .ct-box { padding: 1rem 1.2rem; margin-bottom: 1rem; } .ct-pane[data-pane=dash] .ct-charts { gap: 1rem; margin-bottom: 1rem; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+    .ct-pane[data-pane=dash] .ct-h { font-size: 1rem; padding-bottom: .5rem; border-bottom: 2px solid rgba(100,116,139,.12); }
+    .ct-pane[data-pane=dash] .table thead th { background: rgba(100,116,139,.1); font-size: .72rem; text-transform: uppercase; letter-spacing: .03em; border-bottom: 0; white-space: nowrap; }
+    .ct-pane[data-pane=dash] .table tbody tr:hover > * { background: rgba(20,184,166,.08); }
+    .db-board td { padding-top: .5rem; padding-bottom: .5rem; } .db-board tr.me td:nth-child(2) { box-shadow: inset 4px 0 0 #0f766e; }
+    .db-score { display: flex; align-items: center; gap: .5rem; min-width: 150px; } .db-score b { width: 2.2rem; text-align: right; font-size: .95rem; }
+    .db-track { flex: 1; height: 12px; border-radius: 8px; background: rgba(100,116,139,.15); overflow: hidden; } .db-track i { display: block; height: 100%; border-radius: 8px; background-image: linear-gradient(180deg, rgba(255,255,255,.3), rgba(255,255,255,0)); box-shadow: inset 0 -2px 0 rgba(0,0,0,.08); }
+    .db-rank { font-weight: 800; font-size: 1rem; text-align: center; width: 2.4rem; }
+    .db-board tr.me td { background: rgba(20,184,166,.12) !important; font-weight: 700; }
+    .db-stack { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: rgba(100,116,139,.12); } .db-stack i { display: block; height: 100%; }
+    .db-row { display: flex; align-items: center; gap: .5rem; font-size: .76rem; margin-bottom: .4rem; } .db-row > span { width: 92px; font-weight: 700; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .db-row > div { flex: 1; } .db-row > em { font-style: normal; width: 3.4rem; text-align: right; font-weight: 700; }
+    .db-donut { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; } .db-ring { width: 150px; height: 150px; box-shadow: 0 6px 16px -8px rgba(15,23,42,.4); border-radius: 50%; position: relative; flex-shrink: 0; }
+    .db-ring::after { content: attr(data-total); position: absolute; inset: 28px; border-radius: 50%; background: var(--surface); display: grid; place-content: center; font-weight: 800; font-size: 1.5rem; box-shadow: inset 0 2px 6px rgba(15,23,42,.12); }
+    .db-legend { font-size: .76rem; flex: 1; min-width: 140px; } .db-legend div { display: flex; align-items: center; gap: .4rem; margin-bottom: .2rem; } .db-legend u { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; } .db-legend b { margin-left: auto; }
+    .db-dayc { display: flex; gap: .3rem; align-items: flex-end; height: 140px; overflow-x: auto; } .db-dayc > div { flex: 1 0 34px; text-align: center; font-size: .66rem; } .db-dayc .bars { display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: 110px; } .db-dayc i { display: block; width: 11px; border-radius: 3px 3px 0 0; min-height: 2px; }
     .ct-save { display: flex; gap: .6rem; align-items: center; justify-content: flex-end; margin-top: .6rem; }
 </style>
 
@@ -148,7 +233,8 @@
     };
 </script>
 <div class="ct-tabs" role="tablist">
-    <button type="button" class="on" data-pane="orders" onclick="ctShow('orders')">📋 Orders <small>@open.Count</small></button>
+    <button type="button" class="on" data-pane="dash" onclick="ctShow('dash')">📊 Dashboard</button>
+    <button type="button" data-pane="orders" onclick="ctShow('orders')">📋 Orders <small>@open.Count</small></button>
     @if (Model.Region == OrderBookRegion.SL) { <button type="button" data-pane="prep" onclick="ctShow('prep')">🗂 Cutting preparation plan</button> }
     <button type="button" data-pane="days" onclick="ctShow('days')">🧭 Lines and days</button>
     <button type="button" data-pane="materials" onclick="ctShow('materials')">🧵 Materials</button>
@@ -157,7 +243,164 @@
     <button type="button" data-pane="report" onclick="ctShow('report')">📣 Delay report <small>@problems.Count</small></button>
 </div>
 
-<section class="ct-pane" data-pane="orders">
+<section class="ct-pane" data-pane="dash">
+    @{
+        var myRank = board.FindIndex(x => x.Factory == (factory ?? "")) + 1;
+        var myScore = board.FirstOrDefault(x => x.Factory == (factory ?? ""))?.Score ?? 0;
+    }
+    <div class="db-hero">
+        <div>
+            <h5>📊 @factory cutting dashboard</h5>
+            <p>@today.ToString("dddd, dd MMMM yyyy", inv) · @Model.Region plan · @lines.Count line(s)@(transfer ? " · cut at " + cutAt : "")</p>
+        </div>
+        <div class="pills">
+            <div class="pill"><b>@(myRank == 1 ? "🥇 " : myRank == 2 ? "🥈 " : myRank == 3 ? "🥉 " : "")#@myRank</b><small>of @board.Count factories</small></div>
+            <div class="pill"><b>@myScore</b><small>Score</small></div>
+            <div class="pill"><b>@(late.Count == 0 ? "✓" : late.Count.ToString())</b><small>@(late.Count == 0 ? "Nothing late" : "Late orders")</small></div>
+        </div>
+    </div>
+    <div class="db-kpis">
+        <div class="db-kpi" data-icon="📦" style="--c:#4f46e5;--c2:#818cf8"><small>Open orders</small><b>@N(open.Count)</b><span>@N(open.Sum(i => i.FeedLeft)) pcs still to feed</span></div>
+        <div class="db-kpi" data-icon="⏰" style="--c:@(late.Count > 0 ? "#dc2626" : "#16a34a");--c2:@(late.Count > 0 ? "#f87171" : "#4ade80")"><small>Late orders</small><b>@N(late.Count)</b><span>@N(late.Sum(i => i.FeedLeft)) pcs behind a deadline</span></div>
+        <div class="db-kpi" data-icon="✂️" style="--c:@Band(Pct(actualPcs, targetPcs));--c2:@(Pct(actualPcs, targetPcs) >= 90 ? "#4ade80" : Pct(actualPcs, targetPcs) >= 70 ? "#fbbf24" : "#f87171")"><small>Cut vs target</small><b>@Pct(actualPcs, targetPcs)%</b><span>@N(actualPcs) of @N(targetPcs) pcs due by today</span></div>
+        <div class="db-kpi" data-icon="🚧" style="--c:@(buffer.Sum(b => b.Short) > 0 ? "#ea580c" : "#16a34a");--c2:@(buffer.Sum(b => b.Short) > 0 ? "#fb923c" : "#4ade80")"><small>Short for @D(next)</small><b>@N(buffer.Sum(b => b.Short))</b><span>pcs not ready for the next feed</span></div>
+        <div class="db-kpi" data-icon="🧵" style="--c:@(notReady > 0 ? "#d97706" : "#16a34a");--c2:@(notReady > 0 ? "#fbbf24" : "#4ade80")"><small>Fabric / marker</small><b>@N(notReady)</b><span>order(s) to cut by @D(next), not ready</span></div>
+        <div class="db-kpi" data-icon="📈" style="--c:#0f766e;--c2:#2dd4bf"><small>@previous.ToString("dd MMM", inv) cut / fed</small><b>@N(was.Cut) / @N(was.Fed)</b><span>@(transfer ? $"sent {N(was.Sent)}, received {N(was.Received)}" : "pieces at the previous working day")</span></div>
+    </div>
+
+    <div class="ct-box">
+        <h6 class="ct-h">🏆 Factory scoreboard <small class="fw-normal text-muted">(@Model.Region plan, @D(today))</small></h6>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-1 db-board">
+                <thead><tr><th class="text-center">#</th><th>Factory</th><th>Score</th><th class="text-end">Open orders</th><th class="text-end">Open pcs</th><th class="text-end">Late orders</th><th class="text-end">Late pcs</th><th class="text-end">Cut vs target</th><th class="text-end">On time</th><th class="text-end">Short for @D(next)</th><th class="text-end">Fabric / marker not ready</th></tr></thead>
+                <tbody>
+                @{ var rank = 0; }
+                @foreach (var f in board)
+                {
+                    rank++;
+                    <tr class="@(f.Factory == factory ? "me" : "")">
+                        <td class="db-rank">@(rank switch { 1 => "🥇", 2 => "🥈", 3 => "🥉", _ => rank.ToString() })</td>
+                        <td><a href="/CutTracker/@OrderBookRules.Slug(Model.Region)?line=@f.FirstLine">@(f.Factory == "" ? "(no factory)" : f.Factory)</a></td>
+                        <td><div class="db-score"><div class="db-track"><i style="width:@(f.Score)%;background:@Band(f.Score)"></i></div><b>@f.Score</b></div></td>
+                        <td class="text-end">@N(f.Orders)</td><td class="text-end">@N(f.OpenPcs)</td>
+                        <td class="text-end @(f.Late > 0 ? "text-danger fw-bold" : "")">@N(f.Late)</td><td class="text-end @(f.LatePcs > 0 ? "text-danger fw-bold" : "")">@N(f.LatePcs)</td>
+                        <td class="text-end">@f.CutPct%</td><td class="text-end">@f.OnTime%</td>
+                        <td class="text-end @(f.Short > 0 ? "text-danger fw-bold" : "")">@N(f.Short)</td><td class="text-end @(f.Blocked > 0 ? "text-warning fw-bold" : "")">@N(f.Blocked)</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        <p class="small text-muted mb-0">Score = the average of <b>Cut vs target</b> (pieces cut of those whose cut-by date has come) and <b>On time</b> (open pieces not behind any deadline). 90 and above is green, 70 and above amber. Late and short pieces count work awaiting confirmation.</p>
+    </div>
+
+    <div class="ct-charts">
+        <div class="ct-chart">
+            <b>Score by factory</b>
+            @foreach (var f in board)
+            {
+                <div class="db-row"><span title="@f.Factory">@f.Factory</span><div class="db-track"><i style="width:@(f.Score)%;background:@Band(f.Score)"></i></div><em>@f.Score</em></div>
+            }
+        </div>
+        <div class="ct-chart">
+            <b>Late pieces by factory, at the stage they are stuck</b>
+            @foreach (var f in board)
+            {
+                <div class="db-row"><span title="@f.Factory">@f.Factory</span>
+                    <div class="db-stack" style="width:@(f.LatePcs * 100 / boardMax)%">
+                        @for (var s = 0; s < 4; s++) { if (f.Stages[s] > 0) { <i style="width:@(f.Stages[s] * 100 / f.LatePcs)%;background:@stageColors[s]" title="@stageNames[s]: @N(f.Stages[s]) pcs"></i> } }
+                    </div><em>@N(f.LatePcs)</em></div>
+            }
+            <small>@for (var s = 0; s < 4; s++) { <u style="background:@stageColors[s]"></u><text>@stageNames[s]</text> }<br />The earliest deadline an order has missed decides its stage.</small>
+        </div>
+        <div class="ct-chart">
+            <b>@factory: open orders by next action</b>
+            @if (open.Count == 0) { <p class="small text-muted mb-0">Nothing open.</p> }
+            else
+            {
+                <div class="db-donut">
+                    <div class="db-ring" data-total="@open.Count" style="background:conic-gradient(@donut)"></div>
+                    <div class="db-legend">@foreach (var seg in mix) { <div><u style="background:@ActionColor(seg.Name)"></u>@seg.Name<b>@seg.Count</b></div> }</div>
+                </div>
+            }
+        </div>
+        <div class="ct-chart">
+            <b>@factory: how long the late orders have been late</b>
+            @foreach (var a in aging)
+            {
+                <div class="db-row"><span>@a.Name</span><div class="db-track"><i style="width:@(a.Count * 100 / agingMax)%;background:@(a.Name == "1-2 days" ? "#f59e0b" : "#dc2626")"></i></div><em title="@N(a.Pcs) pcs">@a.Count</em></div>
+            }
+            <small>Orders by days behind their earliest missed deadline.</small>
+        </div>
+        <div class="ct-chart">
+            <b>@factory: pieces cut and fed, last working days</b>
+            @if (daily.Count == 0) { <p class="small text-muted mb-0">No daily figures saved yet.</p> }
+            else
+            {
+                <div class="db-dayc">
+                    @foreach (var dy in daily)
+                    {
+                        <div><div class="bars"><i style="height:@(dy.Cut * 100 / dailyMax)%;background:#4f46e5" title="Cut @N(dy.Cut)"></i><i style="height:@(dy.Fed * 100 / dailyMax)%;background:#0f766e" title="Fed @N(dy.Fed)"></i></div>@dy.Day.ToString("dd MMM", inv)</div>
+                    }
+                </div>
+                <small><u style="background:#4f46e5"></u>Cut <u style="background:#0f766e"></u>Fed</small>
+            }
+        </div>
+        <div class="ct-chart">
+            <b>@factory: cutting still to do, next working days</b>
+            <div class="db-dayc">
+                <div><div class="bars"><i style="height:@(backlog * 100 / Math.Max(1, Math.Max(backlog, days.Max(x => x.Pcs))))%;background:#dc2626" title="Overdue @N(backlog)"></i></div>Overdue</div>
+                @foreach (var dy in days)
+                {
+                    <div><div class="bars"><i style="height:@(dy.Pcs * 100 / Math.Max(1, Math.Max(backlog, days.Max(x => x.Pcs))))%;background:#4f46e5" title="@N(dy.Pcs) pcs"></i></div>@dy.Day.ToString("dd MMM", inv)</div>
+                }
+            </div>
+            <small>Pieces to finish cutting by each day (Overdue: cut-by date passed).</small>
+        </div>
+    </div>
+
+    <div class="row g-3">
+        <div class="col-xl-5">
+            <div class="ct-box">
+                <h6 class="ct-h">@factory lines</h6>
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead><tr><th>Line</th><th class="text-end">Orders</th><th class="text-end">Open pcs</th><th class="text-end">Late</th><th class="text-end">Late pcs</th><th class="text-end">Cut vs target</th><th class="text-end">One-day buffer</th></tr></thead>
+                        <tbody>
+                        @foreach (var ln in lineBoard)
+                        {
+                            var shortBy = bufferShort.GetValueOrDefault(ln.Line);
+                            <tr><td><b>@ln.Line</b></td><td class="text-end">@ln.Orders</td><td class="text-end">@N(ln.Pcs)</td><td class="text-end @(ln.Late > 0 ? "text-danger fw-bold" : "")">@ln.Late</td><td class="text-end">@N(ln.LatePcs)</td><td class="text-end">@ln.CutPct%</td><td class="text-end"><span class="ct-tag @(shortBy > 0 ? "bad" : "good")">@(shortBy > 0 ? "short " + N(shortBy) : "OK")</span></td></tr>
+                        }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div class="col-xl-7">
+            <div class="ct-box">
+                <h6 class="ct-h">@factory: the 10 latest orders <small class="fw-normal text-muted">(@lateNow.Count late in all)</small></h6>
+                @if (lateNow.Count == 0) { <p class="small text-muted mb-0">✓ Nothing is late.</p> }
+                else
+                {
+                    <div class="table-responsive">
+                        <table class="table table-sm align-middle mb-0">
+                            <thead><tr><th>Line</th><th>PO</th><th>Style</th><th class="text-end">Open pcs</th><th>Feed</th><th>Stuck at</th><th class="text-end">Days late</th><th>Owner</th></tr></thead>
+                            <tbody>
+                            @foreach (var w in lateNow.Take(10))
+                            {
+                                <tr><td>@w.Line.Name</td><td><b>@w.Row.MiePo</b></td><td>@w.Row.Model</td><td class="text-end">@N(w.FeedLeft)</td><td>@D(w.Feed)</td><td><span class="ct-tag bad">@StageOf(w)</span></td><td class="text-end fw-bold text-danger">@DelayOf(w)</td><td>@w.Row.CutOwner</td></tr>
+                            }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="ct-pane" data-pane="orders" hidden>
 <div class="ct-tools">
     <button type="button" class="ct-chip on" data-line="">All lines</button>
     @foreach (var l in lines.OrderBy(l => LineNo(l.Name)).ThenBy(l => l.Name))

@@ -28,6 +28,8 @@ public class LinePlanVm
     /// <summary>Pieces entered in the last two weeks, for the achievement of the previous day.</summary>
     public List<CutHistory> CutHistory { get; set; } = new();
     public PlanRow? Editing { get; set; }
+    /// <summary>Row → main category, for the category cards.</summary>
+    public Dictionary<Guid, string> MainCategories { get; set; } = new();
     public bool CanEdit { get; set; }
     /// <summary>Models of the Order Book Master, to fill a new order in.</summary>
     public List<PlanModel> Models { get; set; } = new();
@@ -144,16 +146,26 @@ public class LinePlanController : AppController
             vm.Dates = LinePlanner.Schedule(vm.Line, vm.Line.Rows.Where(r => sheetLine || !r.Completed || (region == OrderBookRegion.SL && r.SheetOutput != null)), vm.Holidays, Today);
             vm.Editing = vm.Line.Rows.FirstOrDefault(r => r.Id == edit);
         }
+        if (!vm.CutPlan && vm.Rows.Count > 0)
+        {
+            var lines = await _db.OrderBook.AsNoTracking().Where(e => !e.Cancelled && e.MainCategory != null && e.MainCategory != "")
+                .Select(e => new PlanMainCategory.Book(e.MiePo, e.Model, e.Category, e.MainCategory)).ToListAsync();
+            var names = await _db.OrderBookMasters.AsNoTracking()
+                .Where(m => m.Active && (m.Kind == ObMasterKind.Model || m.Kind == ObMasterKind.Category || m.Kind == ObMasterKind.MainCategory)).ToListAsync();
+            var main = new PlanMainCategory(lines, names);
+            vm.MainCategories = vm.Rows.ToDictionary(r => r.Id, main.Of);
+        }
         if (vm.CutPlan && vm.Line != null)
         {
-            var ids = vm.Lines.Where(l => l.Factory == vm.Line.Factory).Select(l => l.Id).ToList();
             var from = Today.AddDays(-14);
             if (region == OrderBookRegion.SL)
             {
                 var pos = vm.Lines.Where(l => l.Factory == vm.Line.Factory).SelectMany(l => l.Rows).Where(r => !r.Completed && !string.IsNullOrWhiteSpace(r.MiePo)).Select(r => r.MiePo!.Trim()).Distinct().ToList();
                 foreach (var s in await _db.PoSizes.AsNoTracking().Where(s => pos.Contains(s.MiePo)).ToListAsync()) vm.PoSizes[s.MiePo] = s.Values();
             }
-            vm.CutHistory = await _db.CutHistory.AsNoTracking().Where(h => ids.Contains(h.LineId) && h.Date >= from).ToListAsync();
+            // every line of the region: the dashboard's scoreboard compares the factories; the factory views pick their own lines
+            var regionIds = vm.Lines.Select(l => l.Id).ToList();
+            vm.CutHistory = await _db.CutHistory.AsNoTracking().Where(h => regionIds.Contains(h.LineId) && h.Date >= from).ToListAsync();
         }
         if (vm.CanEdit && vm.Line != null && !vm.CutPlan)   // the order entry lists are not needed on the cut page
         {
